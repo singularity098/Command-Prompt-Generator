@@ -97,3 +97,7 @@ For UI changes, also drive the page with the preinstalled Playwright/Chromium (o
 - CI (`test.yml`) runs the suite with bash, zsh, fish and PowerShell. `pages.yml` deploys `index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `icons/` and `LICENSE` to GitHub Pages after `test` passes on `main`, or on manual dispatch.
 - After pushing, confirm CI (and the Pages deploy) went green.
 - License: MIT.
+
+## Lunar Magma, About and the license
+
+- Lunar Magma is the name the owner publishes this software under (owner, 2026-12-21). The About dialog (`#btn-about` in the footer) shows its logo inline in `index.html`, coloured by CSS; the README uses `docs/logo/lunar-magma-*.svg`.

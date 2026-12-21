@@ -1010,6 +1010,7 @@
       importFile(e.dataTransfer.files[0]);
     });
     $$('[data-example]').forEach((b) => b.addEventListener('click', () => { $('#import-text').value = EXAMPLES[b.dataset.example]; $('#import-msg').textContent = ''; }));
+    $('#btn-about').addEventListener('click', () => openModal('#modal-about'));
     $$('.modal').forEach((m) => {
       m.addEventListener('click', (e) => { if (e.target === m || e.target.closest('[data-close]')) closeModal(m); });
     });

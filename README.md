@@ -94,3 +94,11 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the design and how each requirement is 
 ## License
 
 [MIT](LICENSE)
+
+<p align="center">
+  <sub>Command Prompt Generator is free software by</sub><br><br>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logo/lunar-magma-dark.svg">
+    <img src="docs/logo/lunar-magma-light.svg" alt="Lunar Magma" width="200">
+  </picture>
+</p>
