@@ -38,7 +38,7 @@
   /* ---------------- state ---------------- */
   const state = {
     elements: [], right: [], shell: 'bash', colorMode: 'truecolor',
-    term: Object.assign({}, DEFAULT_TERM), sim: Object.assign({}, M.DEFAULT_SIM), theme: 'dark',
+    term: Object.assign({}, DEFAULT_TERM), sim: Object.assign({}, M.DEFAULT_SIM),
     grad: { stops: ['#ff512f', '#f09819', '#dd2476'], layer: 'fg', by: 'chars', space: 'oklab' }
   };
   const ui = { selected: new Set(), multi: false, anchor: null, hueSnap: null, hueVal: 0, satVal: 0, lightVal: 0, side: 'left' };
@@ -48,6 +48,7 @@
   function setL(list) { if (ui.side === 'right') state.right = list; else state.elements = list; }
   /* Presets return a bare list (left only) or { left, right }. */
   function presetParts(p) { const b = p.build(); return Array.isArray(b) ? { left: b, right: [] } : { left: b.left, right: b.right || [] }; }
+  function defaultPreset() { return PG.presets.find((p) => p.name === DEFAULT_PRESET) || PG.presets[0]; }
   function snapshot() { return JSON.stringify({ l: state.elements, r: state.right }); }
   function restore(json) { const d = JSON.parse(json); state.elements = d.l; state.right = d.r; }
   const hist = { undo: [], redo: [], lastKey: null, lastTime: 0 };
@@ -55,7 +56,7 @@
   function storage(fn) { try { return fn(window.localStorage); } catch (e) { return null; } }
 
   function save() {
-    const data = { elements: state.elements, right: state.right, shell: state.shell, colorMode: state.colorMode, term: state.term, sim: state.sim, theme: state.theme, grad: state.grad };
+    const data = { elements: state.elements, right: state.right, shell: state.shell, colorMode: state.colorMode, term: state.term, sim: state.sim, grad: state.grad };
     storage((ls) => ls.setItem(STORE_KEY, JSON.stringify(data)));
   }
 
@@ -83,11 +84,9 @@
       if (saved.term) Object.assign(state.term, saved.term);
       if (isDefaultTerm(state.term)) state.term = termDefaults(state.shell);
       if (saved.sim) Object.assign(state.sim, saved.sim);
-      if (saved.theme) state.theme = saved.theme;
       if (saved.grad && Array.isArray(saved.grad.stops)) Object.assign(state.grad, saved.grad);
     } else {
-      const p = PG.presets.find((x) => x.name === DEFAULT_PRESET) || PG.presets[0];
-      const parts = presetParts(p);
+      const parts = presetParts(defaultPreset());
       state.elements = M.reid(parts.left);
       state.right = M.reid(parts.right);
     }
@@ -386,7 +385,7 @@
     if (!L().length) {
       ed.innerHTML = ui.side === 'right'
         ? '<div class="editor-empty">Drag elements here for a right-aligned prompt, such as the time or how long the last command took.<br>Native in zsh and fish; emulated with cursor moves in bash and PowerShell.</div>'
-        : '<div class="editor-empty">Drag fields and symbols here to build your prompt,<br>or pick a preset to start from.</div>';
+        : '<div class="editor-empty">Drag fields and symbols here to build your prompt,<br>or pick a preset to start from.<br><button type="button" class="btn small" data-load-default>↺ Start from the default prompt</button></div>';
     }
     L().forEach((el) => {
       const chip = document.createElement('div');
@@ -876,7 +875,7 @@
       card.className = 'preset-card';
       card.innerHTML = '<pre class="mini">' + promptBlockHTML(left, parts.right, 0, sim, '<span class="cursor">&nbsp;</span>') + '</pre><div class="meta"><b>' + esc(p.name) + '</b><span>' + esc(p.desc) + '</span></div>';
       card.addEventListener('click', () => {
-        mutate(() => { const parts = presetParts(p); state.elements = M.reid(parts.left); state.right = M.reid(parts.right); ui.selected.clear(); });
+        loadPreset(p);
         setSide(state.right.length && ui.side === 'right' ? 'right' : 'left');
         closeModal($('#modal-presets'));
         toast('Loaded “' + p.name + '”', 'Undo', undo);
@@ -949,14 +948,17 @@
     toastTimer = setTimeout(() => t.classList.remove('show'), ms || (actionLabel ? 4500 : 2200));
   }
 
-  /* ---------------- wiring ---------------- */
-  function applyTheme() {
-    document.documentElement.dataset.theme = state.theme;
-    const b = $('#btn-theme');
-    b.textContent = state.theme === 'dark' ? '☀' : '☾';
-    b.title = state.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme';
+  function loadPreset(p) {
+    mutate(() => { const parts = presetParts(p); state.elements = M.reid(parts.left); state.right = M.reid(parts.right); ui.selected.clear(); });
+  }
+  /* Back to the first-visit prompt, both sides. The shell, color mode and terminal colors stay as they are. */
+  function resetToDefault() {
+    loadPreset(defaultPreset());
+    setSide('left');
+    toast('Reset to the default prompt', 'Undo', undo);
   }
 
+  /* ---------------- wiring ---------------- */
   /* Focus is somewhere keys mean text (sliders, checkboxes and color pickers still allow shortcuts). */
   function isTyping(t) {
     if (!t) return false;
@@ -1017,12 +1019,13 @@
 
     $('#btn-undo').addEventListener('click', undo);
     $('#btn-redo').addEventListener('click', redo);
+    $('#btn-default').addEventListener('click', resetToDefault);
+    $('#editor').addEventListener('click', (e) => { if (e.target.closest('[data-load-default]')) { resetToDefault(); $('#editor').focus({ preventScroll: true }); } });
     $('#btn-clear').addEventListener('click', () => {
       if (!state.elements.length && !state.right.length) return;
       mutate(() => { state.elements = []; state.right = []; });
       toast('Prompt cleared', 'Undo', undo);
     });
-    $('#btn-theme').addEventListener('click', () => { state.theme = state.theme === 'dark' ? 'light' : 'dark'; applyTheme(); save(); });
     $('#btn-share').addEventListener('click', () => {
       const url = location.href.split('#')[0] + '#p=' + encodeShare();
       copyText(url).then(() => toast('Share link copied'), () => { window.prompt('Copy this link:', url); });
@@ -1072,7 +1075,6 @@
 
   function init() {
     load();
-    applyTheme();
     renderPalette();
     renderShellTabs();
     renderSimForm();
@@ -1090,53 +1092,6 @@
     if ('serviceWorker' in navigator && /^https?:$/.test(location.protocol)) {
       navigator.serviceWorker.register('sw.js').catch(() => { /* offline support is optional */ });
     }
-    let deferred = null;
-    const btn = $('#btn-install');
-    // Show Install whenever the app can be installed from here (served over http(s), not already
-    // running as the installed app). Browsers that never fire beforeinstallprompt (Brave, Safari,
-    // Firefox, iOS) get instructions instead of a silent no-op.
-    const standalone = () => window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-    btn.hidden = !/^https?:$/.test(location.protocol) || standalone();
-    window.addEventListener('beforeinstallprompt', (e) => {
-      e.preventDefault();
-      deferred = e;
-      btn.hidden = false;
-    });
-    btn.addEventListener('click', async () => {
-      if (!deferred) { showInstallHelp(); return; }
-      const ev = deferred;
-      deferred = null;
-      ev.prompt();
-      try { await ev.userChoice; } catch (e) { /* ignore */ }
-    });
-    window.addEventListener('appinstalled', () => { btn.hidden = true; toast('Installed — find Command Prompt Generator with your apps'); });
-  }
-
-  /* Browser-specific install steps for when there's no native prompt to show. */
-  function installHelp() {
-    const ua = navigator.userAgent;
-    const ios = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
-    const android = /Android/.test(ua);
-    const k = (t) => '<kbd>' + esc(t) + '</kbd>';
-    if (ios) return '<p>In Safari, tap ' + k('Share') + ' (the square with an arrow), then ' + k('Add to Home Screen') + '.</p><p class="muted small">On iPhone and iPad, other browsers use Safari\'s engine; if there\'s no Add to Home Screen option, open this page in Safari.</p>';
-    if (/Firefox\//.test(ua)) {
-      return android
-        ? '<p>Open the menu ' + k('⋮') + ' and choose ' + k('Install') + ' or ' + k('Add to Home screen') + '.</p>'
-        : '<p>Firefox on desktop can\'t install web apps. Open this page in Chrome, Edge or Brave to install it, or bookmark it: it keeps working offline once you\'ve visited.</p>';
-    }
-    if (navigator.brave) {
-      return '<p>Open Brave\'s menu ' + k('☰') + ' (top right) and choose ' + k('Save and share') + ' → ' + k('Install page as app…') + '.</p>' +
-        '<p class="muted small">The wording varies between Brave versions: look for an “Install…” entry in the menu, or an install icon at the right end of the address bar.</p>';
-    }
-    if (/Edg\//.test(ua)) return '<p>Open the menu ' + k('…') + ' and choose ' + k('Apps') + ' → ' + k('Install this site as an app') + ', or click the install icon at the right end of the address bar.</p>';
-    if (/Safari\//.test(ua) && !/Chrome|Chromium|CriOS|Edg/.test(ua)) return '<p>In Safari, choose ' + k('File') + ' → ' + k('Add to Dock') + ' (macOS Sonoma or later).</p>';
-    if (android) return '<p>Open the menu ' + k('⋮') + ' and choose ' + k('Install app') + ' or ' + k('Add to Home screen') + '.</p>';
-    return '<p>Click the install icon at the right end of the address bar, or open the menu ' + k('⋮') + ' and choose ' + k('Cast, save, and share') + ' → ' + k('Install page as app…') + '.</p>' +
-      '<p class="muted small">If there\'s no install option, the app may already be installed: check your apps.</p>';
-  }
-  function showInstallHelp() {
-    $('#install-steps').innerHTML = installHelp();
-    openModal('#modal-install');
   }
 
   function start() { init(); setupPwa(); }

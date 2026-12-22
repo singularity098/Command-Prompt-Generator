@@ -26,12 +26,8 @@
       <button class="btn icon" id="btn-undo" title="Undo (Ctrl+Z)" aria-label="Undo">↶</button>
       <button class="btn icon" id="btn-redo" title="Redo (Ctrl+Shift+Z)" aria-label="Redo">↷</button>
       <button class="btn icon" id="btn-share" title="Copy a shareable link" aria-label="Copy share link">🔗</button>
+      <button class="btn" id="btn-default" title="Reset to the default prompt" aria-label="Reset to the default prompt"><span aria-hidden="true">↺</span><span class="lbl"> Default</span></button>
       <button class="btn icon" id="btn-clear" title="Clear the prompt" aria-label="Clear">⌫</button>
-      <button class="btn" id="btn-install" hidden title="Install as an app"><span aria-hidden="true">⊕</span><span class="lbl"> Install</span></button>
-      <button class="btn icon" id="btn-theme" title="Toggle light / dark" aria-label="Toggle theme">☀</button>
-      <a class="btn icon" id="link-repo" href="https://github.com/singularity098/command-prompt-generator" target="_blank" rel="noopener noreferrer" title="GitHub repository" aria-label="GitHub repository (opens in a new tab)">
-        <svg viewBox="0 0 16 16" width="17" height="17" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8z"/></svg>
-      </a>
     </div>
   </header>
 
@@ -158,15 +154,6 @@
     <div class="modal-card wide">
       <div class="modal-head"><h2 id="presets-title">Presets</h2><button class="btn icon" data-close aria-label="Close">✕</button></div>
       <div class="preset-grid" id="preset-grid"></div>
-    </div>
-  </div>
-
-  <div class="modal" id="modal-install" hidden role="dialog" aria-modal="true" aria-labelledby="install-title">
-    <div class="modal-card">
-      <div class="modal-head"><h2 id="install-title">Install as an app</h2><button class="btn icon" data-close aria-label="Close">✕</button></div>
-      <div id="install-steps" class="install-steps"></div>
-      <p class="muted small">Once installed it opens in its own window, works offline, and updates itself when you're online. Already installed? Open it from your apps.</p>
-      <div class="row gap end"><button class="btn" data-close>Close</button></div>
     </div>
   </div>
 

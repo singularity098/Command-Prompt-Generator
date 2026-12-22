@@ -36,14 +36,13 @@ It has no dependencies, no build step and no server. Open `index.html` in any mo
 - **Import.** Paste, choose a file, or drag one in (`.txt` or `.env`, up to 1 MB). Give it an existing bash `PS1` or zsh `PROMPT`/`RPROMPT` and it becomes editable. Paste a snippet this app generated (any shell) and it comes back exactly as designed: every snippet carries a one-line `# command-prompt-generator-design:` comment. Older bash/zsh snippets without that line are rebuilt from their helper functions. Understands `\[\e[…m\]`, `\033`, `tput`, `\D{…}`, `$(__git_ps1)`, zsh `%F{…}`/`%B`/`%(?..)`, and oh-my-zsh `$fg[…]`.
 - **Export.** Copy to the clipboard or download as a `.env` file (`prompt-<shell>.env`). Output can be truecolor, 256-color or 16-color ANSI.
 - **18 presets.** Void (the default), Debian, Fedora, Kali, Robby Russell, Pure, Agnoster, Starship-style, Dracula, Nord, Gruvbox, a two-sided prompt, and more.
-- **Extras.** Undo/redo, keyboard shortcuts, share links (the prompt is encoded in the URL), dark theme by default with a light theme, and autosave in the browser.
+- **Extras.** Undo/redo, a **Default** button that brings back the starting prompt, keyboard shortcuts, share links (the prompt is encoded in the URL), a dark theme, and autosave in the browser.
 
 ## Installing as an app
 
-The live site is a Progressive Web App: install it and it opens in its own window and works offline.
+The live site is a Progressive Web App: install it and it opens in its own window and works offline. Use your browser's own install option:
 
-- **Any browser:** click **Install** in the app's header. Where the browser offers its own install prompt (Chrome, Edge, Android) you get that; otherwise (Brave, Safari, Firefox, iPhone/iPad) it shows the steps for your browser.
-- **Chrome / Edge (desktop or Android):** or use the install icon in the address bar.
+- **Chrome / Edge (desktop or Android):** use the install icon in the address bar.
 - **Brave (desktop):** menu ☰ → **Save and share** → **Install page as app…** (wording varies by version).
 - **Safari on iPhone / iPad:** Share → **Add to Home Screen**.
 - **Safari on macOS:** File → **Add to Dock**.

@@ -9,7 +9,7 @@ Guidance for Claude (and other contributors) working on **Command Prompt Generat
 - **No dependencies, no build step.** Plain HTML/CSS/JS. No npm packages, CDNs, web fonts or network requests at runtime.
 - **Must work from `file://`.** Scripts are classic `<script>` tags sharing a global `PG` namespace, not ES modules (modules don't load over `file://`). Load order in `index.html` matters: `color → fields → generate → importer → tools → presets → app`.
 - **Desktop and mobile.** Drag and drop uses Pointer Events (tap to add, long-press to drag on touch). Check phone width for horizontal overflow after layout changes.
-- **Dark theme by default**; light theme via `data-theme="light"`. Colors are CSS variables in `css/style.css`.
+- **Dark theme only in the UI.** The header has no theme toggle (owner, 2026-12-22) and a `theme` saved by older versions is ignored. The light styles (`data-theme="light"`) are still in the CSS but nothing switches to them. Colors are CSS variables in `css/style.css`.
 - `REQUIREMENTS.md` is the owner's original requirements file. Don't edit it.
 
 ## Layout
@@ -71,7 +71,7 @@ For UI changes, also drive the page with the preinstalled Playwright/Chromium (o
 - **When you add a file the page loads** (script, stylesheet, icon), add it to `APP_FILES` in `sw.js` **and** to the `cp -r` list in `.github/workflows/pages.yml`. The PWA tests in `tests/run.js` fail if either is missing.
 - The service worker is network first, so deploys show up without bumping anything. Bump `CACHE` in `sw.js` only when changing the caching strategy itself (old caches are deleted on activate).
 - The service worker is registered only over http(s) (`setupPwa()` in `app.js`), so `file://` keeps working. Keep it that way.
-- The **Install** button shows whenever installing is possible (http(s), not already standalone). Don't make it depend on `beforeinstallprompt` alone: Brave, Safari, Firefox and iOS never fire it, so without the native prompt the button opens per-browser steps (`installHelp()`).
+- No in-page **Install** button (owner, 2026-12-22): people install through their browser. Don't call `preventDefault()` on `beforeinstallprompt`, so browsers can offer their own install UI. The header has no GitHub link either; the source link is in the About dialog.
 - Icons: edit the SVG masters, then re-render the PNGs (192, 512, maskable 512 and the 180 `apple-touch-icon`) with Playwright/Chromium and commit them. There is no build step.
 - **Logo:** the icon is a pixel chevron plus cursor (violet to cyan) on `#161a24`; the same artwork is inlined as the header `.brand-mark` and, with square pixels, as the favicon data URI in `index.html`. The header wordmark (`.brand-name`) is "Command Prompt" in Space Grotesk Bold over "GENERATOR" in JetBrains Mono Medium, both OFL, **outlined to SVG paths** so no web font is loaded. Its colors come from `--text` and `--accent`. To change the lettering, re-outline it (for example fontTools + HarfBuzz) rather than switching to a `<text>` element or a font file. The README header uses `docs/logo/logo-dark.svg` and `logo-light.svg` (mark plus wordmark, colors hard-coded from the two themes, chosen with `<picture>`); regenerate them from `index.html` when the logo changes.
 - To check installability, serve the site over HTTP from a subfolder, open it in Chromium, and use CDP `Page.getInstallabilityErrors` (should be `[]`); then `context.setOffline(true)` and reload.
@@ -83,6 +83,7 @@ For UI changes, also drive the page with the preinstalled Playwright/Chromium (o
 - The terminal preview follows the shell's default colors until the user picks their own: near-black, or classic Windows PowerShell blue `#012456`/`#eeedf0` for PowerShell.
 - Import accepts pasted text or `.txt`/`.env` files up to 1 MB (extension checked in code). Download saves `prompt-<shell>.env`.
 - A first visit (no saved work, no share link) starts with the **Void** preset, set by `DEFAULT_PRESET` in `app.js`. It is the owner's own prompt; keep it first in `js/presets.js` and don't restyle it.
+- **Default** (header, and in the empty left editor) reloads `DEFAULT_PRESET` through `resetToDefault()`. It replaces the prompt only (not shell, color mode or terminal colors) and is a single undo step.
 - Inspector for the exit code lists success colors first, then failure colors. Labels follow the pattern "Text color (success)".
 
 ## Workflow
