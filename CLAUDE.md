@@ -7,7 +7,7 @@ Guidance for Claude (and other contributors) working on **Command Prompt Generat
 ## Hard constraints
 
 - **No dependencies, no build step.** Plain HTML/CSS/JS. No npm packages, CDNs, web fonts or network requests at runtime.
-- **Must work from `file://`.** Scripts are classic `<script>` tags sharing a global `PG` namespace, not ES modules (modules don't load over `file://`). Load order in `index.html` matters: `color → fields → generate → importer → tools → presets → app`.
+- **Must work from `file://`.** Scripts are classic `<script>` tags sharing a global `PG` namespace, not ES modules (modules don't load over `file://`). Load order in `index.html` matters: `version → color → fields → generate → importer → tools → presets → app`.
 - **Desktop and mobile.** Drag and drop uses Pointer Events (tap to add, long-press to drag on touch). Check phone width for horizontal overflow after layout changes.
 - **Dark theme only in the UI.** The header has no theme toggle (owner, 2026-12-22) and a `theme` saved by older versions is ignored. The light styles (`data-theme="light"`) are still in the CSS but nothing switches to them. Colors are CSS variables in `css/style.css`.
 - `REQUIREMENTS.md` is the owner's original requirements file. Don't edit it.
@@ -98,6 +98,13 @@ For UI changes, also drive the page with the preinstalled Playwright/Chromium (o
 - CI (`test.yml`) runs the suite with bash, zsh, fish and PowerShell. `pages.yml` deploys `index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `icons/` and `LICENSE` to GitHub Pages after `test` passes on `main`, or on manual dispatch.
 - After pushing, confirm CI (and the Pages deploy) went green.
 - License: MIT.
+
+## Version and build
+
+(owner, 2026-12-23) The version is in `js/version.js`; About shows "Version 0.1.0 · Build N". The
+build is the `pages.yml` run number (never rename the file: that restarts the count), stamped into
+the published copy; anywhere else it's "Local build". No channels, downloads or update check:
+visitors always get the latest. Never create a version tag or release without asking.
 
 ## Lunar Magma, About and the license
 

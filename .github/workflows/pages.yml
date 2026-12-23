@@ -34,6 +34,14 @@ jobs:
         run: |
           mkdir _site
           cp -r index.html manifest.webmanifest sw.js css js icons LICENSE _site/
+      # The build About shows: this workflow's run number (never rename the file: that restarts
+      # the count). The version stays in js/version.js.
+      - name: Stamp the build number
+        env:
+          APP_BUILD: ${{ github.run_number }}
+        run: |
+          sed -i "s/build: 0 };/build: $APP_BUILD };/" _site/js/version.js
+          grep -q "build: $APP_BUILD };" _site/js/version.js
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

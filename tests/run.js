@@ -393,6 +393,15 @@ test('the Pages deploy publishes every cached file', () => {
   }
 });
 
+test('About shows the version and build, and the deploy can stamp the build', () => {
+  const vm = require('vm');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'js/version.js'), 'utf8');
+  assert.strictEqual(source.split('build: 0 };').length, 2, 'pages.yml replaces exactly this');
+  const line = (code) => { const window = {}; vm.runInNewContext(code, { window }); return window.PG.versionLine(); };
+  assert.strictEqual(line(source), 'Version 0.1.0 · Local build');
+  assert.strictEqual(line(source.replace('build: 0 };', 'build: 12 };')), 'Version 0.1.0 · Build 12');
+});
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('\n' + passed + ' passed, ' + failed + ' failed' + (skipped ? ', ' + skipped + ' skipped' : ''));
 process.exit(failed ? 1 : 0);

@@ -11,6 +11,7 @@ const APP_FILES = [
   'index.html',
   'manifest.webmanifest',
   'css/style.css',
+  'js/version.js',
   'js/color.js',
   'js/fields.js',
   'js/generate.js',
