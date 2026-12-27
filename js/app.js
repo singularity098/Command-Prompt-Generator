@@ -70,44 +70,72 @@
   }
   function stripId(el) { const c = Object.assign({}, el); delete c.id; return c; }
 
-  function validElements(list) {
-    return Array.isArray(list) ? list.filter((el) => el && (el.kind === 'text' || el.kind === 'newline' || (el.kind === 'field' && M.FIELDS[el.field]))) : [];
+  /* Saved work and share links are outside data: keep only values the app can use. */
+  function rightElements(list) { return M.fromData(list).filter((e) => e.kind !== 'newline'); }
+  function readTerm(t) {
+    ['bg', 'fg'].forEach((k) => { const hex = t && C.normalizeHex(t[k]); if (hex) state.term[k] = hex; });
+    if (isDefaultTerm(state.term)) state.term = termDefaults(state.shell);
+  }
+  function readSettings(shell, mode) {
+    if (Object.keys(G.SHELLS).includes(shell)) state.shell = shell;
+    if (['truecolor', '256', '16'].includes(mode)) state.colorMode = mode;
+  }
+  function readSim(sim) {
+    Object.keys(M.DEFAULT_SIM).forEach((k) => {
+      const v = sim && sim[k];
+      if (typeof M.DEFAULT_SIM[k] === 'boolean') { if (typeof v === 'boolean') state.sim[k] = v; }
+      else if (typeof v === 'string' || typeof v === 'number') state.sim[k] = v;
+    });
+  }
+  function readGradient(g) {
+    if (!g || !Array.isArray(g.stops)) return;
+    const stops = g.stops.map(C.normalizeHex).filter(Boolean).slice(0, 8);
+    if (stops.length >= 2) state.grad.stops = stops;
+    if (['fg', 'bg'].includes(g.layer)) state.grad.layer = g.layer;
+    if (['chars', 'elements'].includes(g.by)) state.grad.by = g.by;
+    if (['oklab', 'hsl', 'rgb'].includes(g.space)) state.grad.space = g.space;
   }
 
   function load() {
     const saved = storage((ls) => JSON.parse([STORE_KEY].concat(OLD_STORE_KEYS).map((k) => ls.getItem(k)).find(Boolean) || 'null'));
     if (saved) {
-      state.elements = M.reid(validElements(saved.elements));
-      state.right = M.reid(validElements(saved.right));
-      if (G.SHELLS[saved.shell]) state.shell = saved.shell;
-      if (['truecolor', '256', '16'].includes(saved.colorMode)) state.colorMode = saved.colorMode;
-      if (saved.term) Object.assign(state.term, saved.term);
-      if (isDefaultTerm(state.term)) state.term = termDefaults(state.shell);
-      if (saved.sim) Object.assign(state.sim, saved.sim);
-      if (saved.grad && Array.isArray(saved.grad.stops)) Object.assign(state.grad, saved.grad);
+      state.elements = M.fromData(saved.elements);
+      state.right = rightElements(saved.right);
+      readSettings(saved.shell, saved.colorMode);
+      readTerm(saved.term);
+      readSim(saved.sim);
+      readGradient(saved.grad);
     } else {
       const parts = presetParts(defaultPreset());
       state.elements = M.reid(parts.left);
       state.right = M.reid(parts.right);
     }
+  }
+
+  /*
+   * Load the prompt in a #p= share link, when the page opens or when a link is opened in a tab that
+   * already shows the app. It is an ordinary edit, so Undo brings back the prompt it replaced.
+   */
+  function openShareLink() {
     const m = location.hash.match(/^#p=([\w-]+)/);
-    if (m) {
-      try {
-        const d = decodeShare(m[1]);
-        state.elements = M.reid(validElements(d.e));
-        state.right = M.reid(validElements(d.r));
-        if (G.SHELLS[d.s]) state.shell = d.s;
-        if (d.m) state.colorMode = d.m;
-        if (d.t) Object.assign(state.term, d.t);
-        if (isDefaultTerm(state.term)) state.term = termDefaults(state.shell);
-        history.replaceState(null, '', location.pathname + location.search);
-        setTimeout(() => toast('Loaded shared prompt'), 300);
-      } catch (e) { setTimeout(() => toast('That share link could not be read'), 300); }
-    }
+    if (!m) return;
+    let d;
+    try {
+      d = decodeShare(m[1]);
+      if (!d || !Array.isArray(d.e)) throw new Error('not a prompt');
+    } catch (e) { toast('That share link could not be read'); return; }
+    readSettings(d.s, d.m);
+    readTerm(d.t);
+    renderShellTabs();
+    mutate(() => { state.elements = M.fromData(d.e); state.right = rightElements(d.r); ui.selected.clear(); });
+    setSide('left');
+    history.replaceState(null, '', location.pathname + location.search);
+    toast('Loaded shared prompt', 'Undo', undo);
   }
 
   /* ---------------- history ---------------- */
   function checkpoint(key) {
+    hideUndoToast();
     const now = Date.now();
     if (key && key === hist.lastKey && now - hist.lastTime < 1500) { hist.lastTime = now; return; }
     hist.undo.push(snapshot());
@@ -135,6 +163,7 @@
   }
   function undo() {
     if (!hist.undo.length) return;
+    hideUndoToast();
     hist.redo.push(snapshot());
     restore(hist.undo.pop());
     hist.lastKey = null;
@@ -142,6 +171,7 @@
   }
   function redo() {
     if (!hist.redo.length) return;
+    hideUndoToast();
     hist.undo.push(snapshot());
     restore(hist.redo.pop());
     hist.lastKey = null;
@@ -292,7 +322,8 @@
       if (el.kind === 'newline') return '\n';
       const text = M.sampleText(el, sim);
       if (!text) return '';
-      return '<span class="' + (el.blink ? 'blink' : '') + '" style="' + cssFor(el, status) + '">' + glyphHTML(text) + '</span>';
+      const open = '<span class="' + (el.blink ? 'blink' : '') + '" style="' + cssFor(el, status) + '">';
+      return text.split('\n').map((line) => open + glyphHTML(line) + '</span>').join('\n'); // %n in a time format breaks the line
     }).join('');
   }
 
@@ -374,7 +405,7 @@
     }
     const t = M.sampleText(el, simFor(0));
     let html = t ? glyphHTML(t) : '<span class="placeholder">' + esc(el.field === 'exit' ? 'on error' : 'hidden') + '</span>';
-    if (el.field === 'exit') html += '<i class="fail-dot" style="background:' + (el.props.failFg || '#ff5555') + '" title="Failure color"></i>';
+    if (el.field === 'exit') html += '<i class="fail-dot" style="background:' + (C.quantize(el.props.failFg || el.fg, state.colorMode) || state.term.fg) + '" title="Failure color"></i>';
     return html;
   }
 
@@ -545,13 +576,13 @@
   function colorField(label, layer, value, allowNone) {
     return '<div class="field"><span class="lbl">' + label + '</span>' +
       '<div class="color-row"><input type="color" data-color="' + layer + '" value="' + (value || (/bg$/i.test(layer) ? state.term.bg : state.term.fg)) + '" aria-label="' + label + '">' +
-      (allowNone ? '<button class="btn small none-btn' + (value ? '' : ' on') + '" data-none="' + layer + '" title="Use the terminal default">Default</button>' : '') +
+      (allowNone ? '<button class="btn small none-btn' + (value ? '' : ' on') + '" data-none="' + layer + '" title="' + (/^fail/.test(layer) ? 'Same as on success' : 'Use the terminal default') + '">Default</button>' : '') +
       '<code class="small">' + (value || 'default') + '</code></div>' +
       '<div class="swatches">' + SWATCHES.map((c) => '<button class="swatch" style="background:' + c + '" data-swatch="' + layer + '" data-c="' + c + '" title="' + c + '" aria-label="' + c + '"></button>').join('') + '</div></div>';
   }
 
-  function propInput(label, key, value, attrs) {
-    return '<label class="stack">' + label + '<input class="input" data-prop="' + key + '" value="' + esc(value == null ? '' : value) + '" ' + (attrs || '') + '></label>';
+  function propInput(label, key, value, attrs, cls) {
+    return '<label class="stack">' + label + '<input class="input' + (cls ? ' ' + cls : '') + '" data-prop="' + key + '" value="' + esc(value == null ? '' : value) + '" ' + (attrs || '') + '></label>';
   }
 
   function contentFields(el) {
@@ -587,7 +618,7 @@
           '<option value="seconds"' + (p.style === 'seconds' ? ' selected' : '') + '>Whole seconds (4s)</option></select></label></div>' +
           '<div class="field two">' + propInput('Before', 'pre', p.pre) + propInput('After', 'suf', p.suf) + '</div>';
       case 'cmd':
-        return '<div class="field">' + propInput('Command (' + G.SHELLS[state.shell].label + ' syntax)', 'cmd', p.cmd, 'spellcheck="false" class="mono"') + '</div>' +
+        return '<div class="field">' + propInput('Command (' + G.SHELLS[state.shell].label + ' syntax)', 'cmd', p.cmd, 'spellcheck="false"', 'mono') + '</div>' +
           '<div class="field">' + propInput('Preview value', 'sample', p.sample) + '</div>';
     }
     return '';
@@ -630,7 +661,8 @@
 
   function bindInspector(box) {
     const sel = () => selectedEls();
-    const live = (fn, key) => mutate(fn, { key, inspector: false });
+    // Quick edits merge into one undo step, but only on the same elements.
+    const live = (fn, key) => mutate(fn, { key: key + ':' + sel().map((e) => e.id).join(), inspector: false });
     const setColor = (layer, value) => {
       sel().forEach((el) => {
         if (layer === 'failFg' || layer === 'failBg') { if (el.field === 'exit') el.props[layer] = value; }
@@ -665,6 +697,8 @@
       }, 'prop-' + k);
       if (k === 'fmt') { const s = $('[data-timefmt]', box); if (s) s.value = M.TIME_FORMATS.some((f) => f.fmt === inp.value) ? inp.value : '__custom'; }
     }));
+    const depth = $('[data-prop="depth"]', box); // show the value in use after typing one outside 1-9
+    if (depth) depth.addEventListener('change', () => { depth.value = sel()[0].props.depth; });
     $$('[data-propselect]', box).forEach((inp) => inp.addEventListener('change', () => mutate(() => { sel()[0].props[inp.dataset.propselect] = inp.value; })));
     $$('[data-propcheck]', box).forEach((inp) => inp.addEventListener('change', () => mutate(() => { sel()[0].props[inp.dataset.propcheck] = inp.checked; })));
     const tf = $('[data-timefmt]', box);
@@ -699,6 +733,7 @@
   function onAdjust() {
     const v = parseInt($('#hue').value, 10) || 0, sv = parseInt($('#sat').value, 10) || 0, lv = parseInt($('#light').value, 10) || 0;
     if (!ui.hueSnap) {
+      if (!Tl.colorable(targets()).length) { resetHue(); return; } // nothing to recolor, nothing to undo
       ui.hueTargets = targets().map((e) => e.id);
       ui.hueSnap = Tl.snapshot(targets());
       checkpoint(null);
@@ -920,11 +955,11 @@
     if (!text.trim()) { msg.className = 'import-msg err'; msg.textContent = 'Paste a prompt first.'; return; }
     let res;
     try { res = PG.importer.importPrompt(text, $('#import-syntax').value); } catch (e) { res = { elements: [], warnings: ['Could not parse: ' + e.message] }; }
-    if (!res.elements.length) { msg.className = 'import-msg err'; msg.textContent = res.warnings.join(' ') || 'Nothing recognized.'; return; }
+    if (!res.elements.length && !(res.right && res.right.length)) { msg.className = 'import-msg err'; msg.textContent = res.warnings.join(' ') || 'Nothing recognized.'; return; }
     if (Array.isArray(res.right)) {
       // A whole Command Prompt Generator snippet: restore both sides.
       mutate(() => { state.elements = res.elements; state.right = res.right; ui.selected.clear(); });
-      setSide('left');
+      setSide(res.elements.length ? 'left' : 'right');
     } else {
       const side = res.target === 'right' ? 'right' : 'left';
       mutate(() => { if (side === 'right') state.right = res.elements.filter((e) => e.kind !== 'newline'); else state.elements = res.elements; ui.selected.clear(); });
@@ -938,14 +973,23 @@
 
   /* ---------------- toast ---------------- */
   let toastTimer = null;
+  /* Fading out only makes the toast transparent, so its button must go too or it could still be pressed. */
+  function hideToast() {
+    const t = $('#toast'), b = $('button', t);
+    t.classList.remove('show');
+    t.style.pointerEvents = 'none';
+    if (b) b.style.visibility = 'hidden';
+  }
+  /* An Undo toast is for the edit it announced: once the history moves on, it would undo something else. */
+  function hideUndoToast() { if ($('#toast button')) hideToast(); }
   function toast(text, actionLabel, action, ms) {
     const t = $('#toast');
     t.innerHTML = esc(text) + (actionLabel ? ' <button class="btn small" style="margin-left:10px;pointer-events:auto">' + esc(actionLabel) + '</button>' : '');
-    if (actionLabel) $('button', t).addEventListener('click', () => { action(); t.classList.remove('show'); });
+    if (actionLabel) $('button', t).addEventListener('click', () => { hideToast(); action(); });
     t.style.pointerEvents = actionLabel ? 'auto' : 'none';
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove('show'), ms || (actionLabel ? 4500 : 2200));
+    toastTimer = setTimeout(hideToast, ms || (actionLabel ? 4500 : 2200));
   }
 
   function loadPreset(p) {
@@ -968,7 +1012,7 @@
 
   function bind() {
     $$('.tab').forEach((t) => t.addEventListener('click', () => {
-      $$('.tab').forEach((x) => x.classList.toggle('active', x === t));
+      $$('.tab').forEach((x) => { x.classList.toggle('active', x === t); x.setAttribute('aria-selected', String(x === t)); });
       $('#palette-fields').hidden = t.dataset.tab !== 'fields';
       $('#palette-symbols').hidden = t.dataset.tab !== 'symbols';
     }));
@@ -1015,7 +1059,10 @@
     $('#about-version').textContent = PG.versionLine();
     $('#btn-about').addEventListener('click', () => openModal('#modal-about'));
     $$('.modal').forEach((m) => {
-      m.addEventListener('click', (e) => { if (e.target === m || e.target.closest('[data-close]')) closeModal(m); });
+      // Only a press that starts on the backdrop closes it: selecting text can end there by accident.
+      let pressed = null;
+      m.addEventListener('pointerdown', (e) => { pressed = e.target; });
+      m.addEventListener('click', (e) => { if ((e.target === m && pressed === m) || e.target.closest('[data-close]')) closeModal(m); });
     });
 
     $('#btn-undo').addEventListener('click', undo);
@@ -1061,7 +1108,10 @@
         const dir = e.key === 'ArrowLeft' ? -1 : 1;
         if (e.altKey) { nudgeSelected(dir); return; }
         const sel = selectedEls();
-        let i = sel.length ? indexOf((dir < 0 ? sel[0] : sel[sel.length - 1]).id) + dir : (dir < 0 ? L().length - 1 : 0);
+        let from = sel.length ? indexOf((dir < 0 ? sel[0] : sel[sel.length - 1]).id) : -1;
+        // Shift moves the end opposite the anchor, so going back shrinks the selection again.
+        if (e.shiftKey && sel.length > 1) from = indexOf(ui.anchor) === indexOf(sel[0].id) ? indexOf(sel[sel.length - 1].id) : indexOf(sel[0].id);
+        let i = sel.length ? from + dir : (dir < 0 ? L().length - 1 : 0);
         i = Math.max(0, Math.min(L().length - 1, i));
         select(L()[i].id, { shiftKey: e.shiftKey });
       }
@@ -1085,6 +1135,8 @@
     changed({ keepHue: false });
     hist.undo.length = 0;
     updateMeta();
+    openShareLink();
+    window.addEventListener('hashchange', openShareLink);
   }
 
   /* ---------------- installable app (PWA) ---------------- */

@@ -221,7 +221,8 @@ input[type="color"]::-moz-color-swatch { border: 1px solid var(--border-strong);
 .chip.selected .chip-body { box-shadow: 0 0 0 2px var(--accent), 0 0 14px rgba(167, 139, 250, .45); }
 .chip.selected .chip-tag { color: var(--accent); }
 .chip.dragging { opacity: .25; }
-.chip.newline .chip-body { color: var(--muted); background: transparent; box-shadow: inset 0 0 0 1px dashed var(--border-strong); border: 1px dashed var(--border-strong); }
+.chip.newline .chip-body { color: var(--muted); background: transparent; border: 1px dashed var(--border-strong); }
+.chip.newline:not(.selected) .chip-body { box-shadow: none; }
 .chip.newline.selected .chip-body { border-color: var(--accent); }
 .line-break { flex-basis: 100%; height: 0; }
 .drop-marker {

@@ -53,10 +53,18 @@ For UI changes, also drive the page with the preinstalled Playwright/Chromium (o
 - **Bash text escaping inside `PS1='...'`:** `\` → `\\\\`, `$` → `\\$`, `` ` `` → ``\\` ``, `'` → `'\''`. Prompt decoding runs first, then expansion; verified with `${PS1@P}`.
 - **Bash non-printing sequences** go in `\[ \]`. Dynamic fields are small generated functions `__pg_fN() { ...; }` called as `$(__pg_fN)`, so their arguments use normal shell quoting instead of PS1 decoding.
 - **The bash snippet ends with `export -n PS1`.** Without it, an older `export PS1` leaks the prompt into `su` and child shells, which lack the `__pg_*` functions (`__pg_f1: command not found`).
-- **Zsh:** `PROMPT=$'...'` with `PROMPT_SUBST`. Text is escaped for `$'...'` and for prompt expansion (`%` → `%%`). zsh re-expands `%` in `$(...)` output, so every generated zsh function doubles `%` in its output.
+- **`PROMPT_COMMAND`** may be a string or an array and often ends in `;`: join with a newline, never `;`. `__pg_save_status` and `__pg_timer_reset` are checked for separately, because people re-source `~/.bashrc` after changing the prompt. It is un-exported too, for the same reason as `PS1`.
+- **The DEBUG trap passes `"$_"`** to `__pg_timer_start`, otherwise the user's `$_` is lost after every command.
+- **Zsh:** `PROMPT=$'...'` with `PROMPT_SUBST`. Text is escaped for `$'...'` and for prompt expansion (`%` → `%%`). zsh re-expands `%` in `$(...)` output, so every generated zsh function doubles `%` in its output. The snippet ends with `typeset -g +x PROMPT RPROMPT` (the zsh version of `export -n PS1`; `-g` because plugin managers source files inside functions).
 - **Exit status:** bash/zsh save `$?` in `__pg_save_status`, which runs first (prepended to `PROMPT_COMMAND`, string or array form; or `precmd_functions`). fish and PowerShell read `$status` / `$?` on the first line of the prompt function.
 - **Duration:** bash uses a DEBUG trap + `$EPOCHREALTIME` (`__pg_timer_start` / `__pg_save_status` / `__pg_timer_reset` at the end of `PROMPT_COMMAND`); zsh uses `preexec`/`precmd`; fish uses `$CMD_DURATION`; PowerShell uses history timestamps. The JS `fmtDuration` must match the shells' `__pg_fmt_dur` exactly (tested).
-- **Right prompt:** native in zsh (`RPROMPT`) and fish (`fish_right_prompt`). Bash and PowerShell emulate it: save cursor, move to column, print, restore (`ESC 7`, `ESC [nG`, `ESC 8`), placed at the start of the last line. PowerShell takes the console width, then `$env:COLUMNS`, then 80; on CI the console is 80 columns.
+- **Reset a background before a newline** (`hasBg()` in every generator). Terminals fill new lines with the current background when they scroll.
+- **`~` stands for `$HOME` only as a whole path component** (`/home/al` is not a prefix of `/home/alice`), in every shell.
+- **A user-typed value must never break the file.** Blank commands become a no-op, `strftime` formats are escaped (`bashFmt`, `zshFmt`), environment variable names can't start with a digit, and PowerShell strings also double curly quotes (`‘ ’` count as `'` there).
+- **Command field when the program is missing:** fish prints "Unknown command" even with stderr redirected, so it checks `type -q` first; in PowerShell an error inside `prompt` falls back to `PS>`, so it is wrapped in `try`.
+- **PowerShell keeps `$LASTEXITCODE`:** the prompt's own programs (git, id) change it, so it is saved and put back.
+- **fish duration:** `$CMD_DURATION` survives an empty Enter, so `fish_postexec` / `fish_prompt` event handlers mark it stale. Redraws of the same prompt must keep it.
+- **Right prompt:** native in zsh (`RPROMPT`) and fish (`fish_right_prompt`). Bash and PowerShell emulate it: save cursor, move to column, print, restore (`ESC 7`, `ESC [nG`, `ESC 8`), placed at the start of the last line. PowerShell takes the console width, then `$env:COLUMNS`, then 80; on CI the console is 80 columns. Emoji and CJK take two columns, so wide characters in the fixed text are counted again (`wideChars()`).
 
 ## Compatibility promises
 
@@ -69,7 +77,7 @@ For UI changes, also drive the page with the preinstalled Playwright/Chromium (o
 ## Installable app (PWA)
 
 - **When you add a file the page loads** (script, stylesheet, icon), add it to `APP_FILES` in `sw.js` **and** to the `cp -r` list in `.github/workflows/pages.yml`. The PWA tests in `tests/run.js` fail if either is missing.
-- The service worker is network first, so deploys show up without bumping anything. Bump `CACHE` in `sw.js` only when changing the caching strategy itself (old caches are deleted on activate).
+- The service worker is network first, so deploys show up without bumping anything. Bump `CACHE` in `sw.js` only when changing the caching strategy itself (old caches are deleted on activate; only ones starting with `CACHE_PREFIX`, because all of the owner's Pages projects share one origin).
 - The service worker is registered only over http(s) (`setupPwa()` in `app.js`), so `file://` keeps working. Keep it that way.
 - No in-page **Install** button (owner, 2026-12-22): people install through their browser. Don't call `preventDefault()` on `beforeinstallprompt`, so browsers can offer their own install UI. The header has no GitHub link either; the source link is in the About dialog.
 - Icons: edit the SVG masters, then re-render the PNGs (192, 512, maskable 512 and the 180 `apple-touch-icon`) with Playwright/Chromium and commit them. There is no build step.
@@ -81,6 +89,9 @@ For UI changes, also drive the page with the preinstalled Playwright/Chromium (o
 - Hue, saturation and brightness sliders share one snapshot taken on the first move. They're relative, combine in any order, and 0/0/0 or Reset restores the original colors. Any other edit or selection change drops the snapshot.
 - Keyboard shortcuts skip text inputs. Undo/redo still work while a slider, checkbox or button has focus, but editor keys (arrows, Delete) do not.
 - The terminal preview follows the shell's default colors until the user picks their own: near-black, or classic Windows PowerShell blue `#012456`/`#eeedf0` for PowerShell.
+- **Data from outside** (share links, saved work, design lines) goes through `M.fromData()`, and settings through the `read*()` helpers in `app.js`. Never put such a value into the page or `innerHTML` without them: a share link could otherwise run script.
+- A share link is loaded as an ordinary edit (`openShareLink()`), also when it is opened in a tab that already shows the app, so Undo brings back the visitor's own prompt.
+- An Undo toast disappears as soon as anything else is edited or undone, because it would undo the wrong thing.
 - Import accepts pasted text or `.txt`/`.env` files up to 1 MB (extension checked in code). Download saves `prompt-<shell>.env`.
 - A first visit (no saved work, no share link) starts with the **Void** preset, set by `DEFAULT_PRESET` in `app.js`. It is the owner's own prompt; keep it first in `js/presets.js` and don't restyle it.
 - **Default** (header, and in the empty left editor) reloads `DEFAULT_PRESET` through `resetToDefault()`. It replaces the prompt only (not shell, color mode or terminal colors) and is a single undo step.
@@ -95,7 +106,7 @@ For UI changes, also drive the page with the preinstalled Playwright/Chromium (o
   (`git push origin HEAD:main`). Don't push the session branch.
 - This is a solo project: branches and PRs add very little here and create unwanted overhead.
 - Make the change, run `node tests/run.js` (plus a browser check for UI work), commit, push.
-- CI (`test.yml`) runs the suite with bash, zsh, fish and PowerShell. `pages.yml` deploys `index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `icons/` and `LICENSE` to GitHub Pages after `test` passes on `main`, or on manual dispatch.
+- CI (`test.yml`) runs the suite with bash, zsh, fish and PowerShell. `pages.yml` deploys `index.html`, `manifest.webmanifest`, `sw.js`, `css/`, `js/`, `icons/` and `LICENSE` to GitHub Pages after `test` passes for a push to `main`, or on manual dispatch. Keep its `event == 'push'` and repository checks: without them a fork's pull request from a branch called `main` would be deployed.
 - After pushing, confirm CI (and the Pages deploy) went green.
 - License: MIT.
 

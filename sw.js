@@ -5,7 +5,8 @@
  */
 'use strict';
 
-const CACHE = 'command-prompt-generator-v1';
+const CACHE_PREFIX = 'command-prompt-generator-';
+const CACHE = CACHE_PREFIX + 'v1';
 const APP_FILES = [
   './',
   'index.html',
@@ -33,7 +34,8 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys()
-      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      // Only this app's old caches: every GitHub Pages project of the same owner shares one origin.
+      .then((keys) => Promise.all(keys.filter((k) => k.startsWith(CACHE_PREFIX) && k !== CACHE).map((k) => caches.delete(k))))
       .then(() => self.clients.claim())
   );
 });
@@ -46,13 +48,13 @@ self.addEventListener('fetch', (event) => {
       .then((res) => {
         if (res.ok) {
           const copy = res.clone();
-          caches.open(CACHE).then((c) => c.put(req, copy));
+          event.waitUntil(caches.open(CACHE).then((c) => c.put(req, copy)).catch(() => { /* e.g. storage full */ }));
         }
         return res;
       })
       // Offline: serve the cached copy; for page loads (incl. share links with #p=...) serve the app shell.
-      .catch(() => caches.match(req, { ignoreSearch: true })
-        .then((hit) => hit || (req.mode === 'navigate' ? caches.match('index.html') : undefined))
+      .catch(() => caches.open(CACHE).then((c) => c.match(req, { ignoreSearch: true })
+        .then((hit) => hit || (req.mode === 'navigate' ? c.match('index.html') : undefined)))
         .then((hit) => hit || Response.error()))
   );
 });

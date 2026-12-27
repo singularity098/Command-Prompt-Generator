@@ -36,7 +36,7 @@ It has no dependencies, no build step and no server. Open `index.html` in any mo
 - **Import.** Paste, choose a file, or drag one in (`.txt` or `.env`, up to 1 MB). Give it an existing bash `PS1` or zsh `PROMPT`/`RPROMPT` and it becomes editable. Paste a snippet this app generated (any shell) and it comes back exactly as designed: every snippet carries a one-line `# command-prompt-generator-design:` comment. Older bash/zsh snippets without that line are rebuilt from their helper functions. Understands `\[\e[…m\]`, `\033`, `tput`, `\D{…}`, `$(__git_ps1)`, zsh `%F{…}`/`%B`/`%(?..)`, and oh-my-zsh `$fg[…]`.
 - **Export.** Copy to the clipboard or download as a `.env` file (`prompt-<shell>.env`). Output can be truecolor, 256-color or 16-color ANSI.
 - **18 presets.** Void (the default), Debian, Fedora, Kali, Robby Russell, Pure, Agnoster, Starship-style, Dracula, Nord, Gruvbox, a two-sided prompt, and more.
-- **Extras.** Undo/redo, a **Default** button that brings back the starting prompt, keyboard shortcuts, share links (the prompt is encoded in the URL), a dark theme, and autosave in the browser.
+- **Extras.** Undo/redo, a **Default** button that brings back the starting prompt, keyboard shortcuts, share links (the prompt is encoded in the URL; opening one can be undone, so your own prompt isn't lost), a dark theme, and autosave in the browser.
 
 ## Installing as an app
 
@@ -58,7 +58,7 @@ The app always loads the latest version when you're online and falls back to its
 | Fish | Save as `~/.config/fish/functions/fish_prompt.fish` |
 | PowerShell | Add to `$PROFILE` (use an ANSI-capable host such as Windows Terminal) |
 
-**Using it as root:** the bash and zsh prompts rely on helper functions and hooks that are defined in your shell startup file. Child shells don't inherit those, so a root shell from `su` or `sudo -i` needs the snippet in root's own startup file too. Without that, root simply keeps its default prompt. (The bash snippet un-exports `PS1`, so an old `export PS1=...` can't leak a prompt into shells that can't run it.)
+**Using it as root:** the bash and zsh prompts rely on helper functions and hooks that are defined in your shell startup file. Child shells don't inherit those, so a root shell from `su` or `sudo -i` needs the snippet in root's own startup file too. Without that, root simply keeps its default prompt. (The bash snippet un-exports `PS1`, so an old `export PS1=...` can't leak a prompt into shells that can't run it. The zsh snippet does the same for `PROMPT`.)
 
 The snippet is wrapped in `# >>> command-prompt-generator >>>` markers so it is easy to find and replace later (snippets made before the rename use `# >>> prompt-generator >>>`; Import understands both). It only defines the helpers the prompt uses.
 

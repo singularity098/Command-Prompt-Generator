@@ -34,61 +34,117 @@
   /* Re-issue ids (used when loading presets/saved state so ids are unique). */
   function reid(list) { return list.map(function (el) { var c = JSON.parse(JSON.stringify(el)); c.id = uid(); return c; }); }
 
+  /*
+   * Rebuild elements from data that came from outside the running app: a share link, saved work or
+   * a snippet's design line. Anything unknown is dropped and every value is coerced to the type its
+   * field uses, so a damaged or hostile design can't break the page or inject markup through a color.
+   */
+  function fromData(list) {
+    return (Array.isArray(list) ? list : []).map(function (d) {
+      if (!d || (d.kind !== 'text' && d.kind !== 'field' && d.kind !== 'newline')) return null;
+      if (d.kind === 'field' && !(typeof d.field === 'string' && Object.prototype.hasOwnProperty.call(FIELDS, d.field))) return null;
+      var opts = { fg: d.fg, bg: d.bg };
+      STYLE_KEYS.forEach(function (k) { opts[k] = !!d[k]; });
+      if (d.kind === 'text') opts.text = asText(d.text, '');
+      if (d.kind === 'field') {
+        opts.field = d.field;
+        opts.props = {};
+        var def = FIELDS[d.field].defaults || {}, given = d.props && typeof d.props === 'object' ? d.props : {};
+        Object.keys(def).forEach(function (k) {
+          var v = given[k];
+          if (v === undefined) return;
+          if (/^fail[FB]g$/.test(k)) opts.props[k] = v ? PG.color.normalizeHex(v) : null;
+          else if (typeof def[k] === 'boolean') opts.props[k] = !!v;
+          else if (typeof def[k] === 'number') opts.props[k] = isFinite(parseFloat(v)) ? (typeof v === 'number' ? v : String(v)) : def[k];
+          else opts.props[k] = asText(v, def[k]);
+        });
+      }
+      return make(d.kind, opts);
+    }).filter(Boolean);
+  }
+  function asText(v, fallback) { return typeof v === 'string' || typeof v === 'number' ? String(v) : fallback; }
+
   /* ---------- strftime (for preview) ---------- */
   var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
   var MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
   function pad(n, w, c) { n = String(n); while (n.length < w) n = (c || '0') + n; return n; }
 
+  /* Whole days since January 1 (0-based). Counted in UTC so daylight saving can't shift it. */
+  function dayOfYear(d) { return Math.round((Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - Date.UTC(d.getFullYear(), 0, 1)) / 864e5); }
+
+  /* ISO 8601 week: [year, week]. Weeks start on Monday and belong to the year holding their Thursday. */
+  function isoWeek(d) {
+    var th = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 4 - (d.getDay() || 7));
+    return [th.getFullYear(), Math.floor(dayOfYear(th) / 7) + 1];
+  }
+
+  /* `%-d`, `%_d`, `%0d` and `%^a` are the GNU/zsh flags: no padding, spaces, zeros, upper case. */
   function strftime(fmt, d) {
     d = d || new Date();
-    return fmt.replace(/%([a-zA-Z%])/g, function (m, c) {
-      var h = d.getHours(), h12 = h % 12 || 12;
-      switch (c) {
-        case 'a': return DAYS[d.getDay()].slice(0, 3);
-        case 'A': return DAYS[d.getDay()];
-        case 'b': case 'h': return MONTHS[d.getMonth()].slice(0, 3);
-        case 'B': return MONTHS[d.getMonth()];
-        case 'd': return pad(d.getDate(), 2);
-        case 'e': return pad(d.getDate(), 2, ' ');
-        case 'H': return pad(h, 2);
-        case 'k': return pad(h, 2, ' ');
-        case 'I': return pad(h12, 2);
-        case 'l': return pad(h12, 2, ' ');
-        case 'M': return pad(d.getMinutes(), 2);
-        case 'S': return pad(d.getSeconds(), 2);
-        case 'p': return h < 12 ? 'AM' : 'PM';
-        case 'P': return h < 12 ? 'am' : 'pm';
-        case 'Y': return String(d.getFullYear());
-        case 'y': return pad(d.getFullYear() % 100, 2);
-        case 'm': return pad(d.getMonth() + 1, 2);
-        case 'j': {
-          var start = new Date(d.getFullYear(), 0, 0);
-          return pad(Math.floor((d - start) / 864e5), 3);
-        }
-        case 's': return String(Math.floor(d.getTime() / 1000));
-        case 'u': return String(d.getDay() || 7);
-        case 'w': return String(d.getDay());
-        case 'Z': {
-          var tz = '';
-          try { tz = d.toLocaleTimeString('en-US', { timeZoneName: 'short' }).split(' ').pop(); } catch (e) { /* ignore */ }
-          return tz;
-        }
-        case 'z': {
-          var o = -d.getTimezoneOffset(), sign = o >= 0 ? '+' : '-';
-          o = Math.abs(o);
-          return sign + pad(Math.floor(o / 60), 2) + pad(o % 60, 2);
-        }
-        case 'T': return strftime('%H:%M:%S', d);
-        case 'R': return strftime('%H:%M', d);
-        case 'D': return strftime('%m/%d/%y', d);
-        case 'F': return strftime('%Y-%m-%d', d);
-        case 'r': return strftime('%I:%M:%S %p', d);
-        case 'n': return '\n';
-        case 't': return '\t';
-        case '%': return '%';
-        default: return m;
+    return String(fmt).replace(/%([-_0^]?)([a-zA-Z%])/g, function (m, flag, c) {
+      var v = strftimeCode(c, d);
+      if (v == null) return m;
+      if (flag === '^') return v.toUpperCase();
+      if (flag && /^[ 0]*\d+$/.test(v)) {
+        var bare = v.replace(/^[ 0]+(?=\d)/, '');
+        return flag === '-' ? bare : pad(bare, v.length, flag === '_' ? ' ' : '0');
       }
+      return v;
     });
+  }
+
+  /* One strftime conversion, or null when the letter isn't one. */
+  function strftimeCode(c, d) {
+    var h = d.getHours(), h12 = h % 12 || 12;
+    switch (c) {
+      case 'a': return DAYS[d.getDay()].slice(0, 3);
+      case 'A': return DAYS[d.getDay()];
+      case 'b': case 'h': return MONTHS[d.getMonth()].slice(0, 3);
+      case 'B': return MONTHS[d.getMonth()];
+      case 'c': return strftime('%a %b %e %H:%M:%S %Y', d);
+      case 'C': return pad(Math.floor(d.getFullYear() / 100), 2);
+      case 'd': return pad(d.getDate(), 2);
+      case 'e': return pad(d.getDate(), 2, ' ');
+      case 'H': return pad(h, 2);
+      case 'k': return pad(h, 2, ' ');
+      case 'I': return pad(h12, 2);
+      case 'l': return pad(h12, 2, ' ');
+      case 'M': return pad(d.getMinutes(), 2);
+      case 'S': return pad(d.getSeconds(), 2);
+      case 'p': return h < 12 ? 'AM' : 'PM';
+      case 'P': return h < 12 ? 'am' : 'pm';
+      case 'Y': return String(d.getFullYear());
+      case 'y': return pad(d.getFullYear() % 100, 2);
+      case 'm': return pad(d.getMonth() + 1, 2);
+      case 'j': return pad(dayOfYear(d) + 1, 3);
+      case 's': return String(Math.floor(d.getTime() / 1000));
+      case 'u': return String(d.getDay() || 7);
+      case 'w': return String(d.getDay());
+      case 'U': return pad(Math.floor((dayOfYear(d) + 7 - d.getDay()) / 7), 2);
+      case 'W': return pad(Math.floor((dayOfYear(d) + 7 - (d.getDay() + 6) % 7) / 7), 2);
+      case 'V': return pad(isoWeek(d)[1], 2);
+      case 'G': return String(isoWeek(d)[0]);
+      case 'g': return pad(isoWeek(d)[0] % 100, 2);
+      case 'Z': {
+        var tz = '';
+        try { tz = d.toLocaleTimeString('en-US', { timeZoneName: 'short' }).split(' ').pop(); } catch (e) { /* ignore */ }
+        return tz;
+      }
+      case 'z': {
+        var o = -d.getTimezoneOffset(), sign = o >= 0 ? '+' : '-';
+        o = Math.abs(o);
+        return sign + pad(Math.floor(o / 60), 2) + pad(o % 60, 2);
+      }
+      case 'T': case 'X': return strftime('%H:%M:%S', d);
+      case 'R': return strftime('%H:%M', d);
+      case 'D': case 'x': return strftime('%m/%d/%y', d);
+      case 'F': return strftime('%Y-%m-%d', d);
+      case 'r': return strftime('%I:%M:%S %p', d);
+      case 'n': return '\n';
+      case 't': return '\t';
+      case '%': return '%';
+      default: return null;
+    }
   }
 
   var TIME_FORMATS = [
@@ -125,6 +181,7 @@
   };
 
   function tildePath(sim) {
+    if (!sim.home) return sim.cwd;
     if (sim.cwd === sim.home) return '~';
     if (sim.cwd.indexOf(sim.home + '/') === 0) return '~' + sim.cwd.slice(sim.home.length);
     return sim.cwd;
@@ -194,7 +251,7 @@
     },
     shell: { label: 'Shell name', sample: function (s) { return SHELL_INFO[s.shell].name; } },
     shellVer: { label: 'Shell version', sample: function (s) { return SHELL_INFO[s.shell].version; } },
-    tty: { label: 'Terminal device', sample: function (s) { return s.shell === 'pwsh' ? '' : s.tty; } },
+    tty: { label: 'Terminal device', sample: function (s) { return s.shell === 'pwsh' ? '' : s.shell === 'bash' ? s.tty.split('/').pop() : s.tty; } /* bash's \l is only the last part */ },
     env: {
       label: 'Environment variable', defaults: { name: 'AWS_PROFILE', pre: '', suf: '', sample: 'prod' }, conditional: true,
       desc: 'Shown only when the variable is set.',
@@ -311,7 +368,7 @@
   ];
 
   PG.model = {
-    STYLE_KEYS: STYLE_KEYS, make: make, clone: clone, reid: reid, uid: uid,
+    STYLE_KEYS: STYLE_KEYS, make: make, clone: clone, reid: reid, uid: uid, fromData: fromData,
     FIELDS: FIELDS, PALETTE: PALETTE, SYMBOLS: SYMBOLS, TIME_FORMATS: TIME_FORMATS,
     DEFAULT_SIM: DEFAULT_SIM, SHELL_INFO: SHELL_INFO,
     strftime: strftime, fmtDuration: fmtDuration, sampleText: sampleText, sampleSim: sampleSim, tildePath: tildePath

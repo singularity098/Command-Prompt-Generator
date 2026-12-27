@@ -68,9 +68,9 @@ Everything is driven by one ordered list of **elements**:
 - Literal text is escaped for prompt decoding *and* the expansion that follows it: `\` → `\\\\`, `$` → `\\$`, `` ` `` → ``\\` ``. These were verified empirically with `${PS1@P}`.
 - Dynamic fields (git, venv, env vars, commands, SSH) are tiny generated functions (`__pg_fN`) referenced as `$(__pg_fN)`. Their arguments are written with ordinary shell quoting instead of passing through PS1 decoding.
 - The snippet ends with `export -n PS1`. PS1 calls functions that child shells don't inherit, so if an older `export PS1=...` had marked it for export, a shell started with `su` would print `__pg_f1: command not found` and lose the exit code. Root needs the snippet in its own `~/.bashrc` to get the prompt.
-- `__pg_save_status` is prepended to `PROMPT_COMMAND` (idempotently, whether `PROMPT_COMMAND` is a string or a bash 5.1+ array) so the exit code survives other hooks.
+- `__pg_save_status` is prepended to `PROMPT_COMMAND` (idempotently, whether `PROMPT_COMMAND` is a string or a bash 5.1+ array) so the exit code survives other hooks. Pieces are joined with a newline where an existing value may end in `;`. `PROMPT_COMMAND` is un-exported like `PS1`.
 - **Duration:** a DEBUG trap records `$EPOCHREALTIME` once per command line (`__pg_timer_start`), `__pg_save_status` turns it into `__pg_dur` in ms, and `__pg_timer_reset` (appended to the end of `PROMPT_COMMAND`) clears it, so the hooks' own commands don't restart the timer. bash before 5.0 falls back to `$SECONDS`. An existing DEBUG trap (for example bash-preexec) is left alone, in which case the duration stays 0.
-- **Right prompt:** bash has none, so the right side is rendered into `__pg_rps1` and expanded with `${__pg_rps1@P}` (bash 4.4+). `__pg_rprompt` measures it without SGR codes and prints `ESC 7`, `ESC [col G`, the text and `ESC 8` (save cursor, move, print, restore). It is wrapped in `\[ \]` at the start of the last PS1 line, so readline sees zero width. As in most emulations, typing a long command over it overwrites it until the next prompt.
+- **Right prompt:** bash has none, so the right side is rendered into `__pg_rps1` and expanded with `${__pg_rps1@P}` (bash 4.4+). `__pg_rprompt` measures it without SGR codes (emoji and CJK characters in the fixed text count as two columns) and prints `ESC 7`, `ESC [col G`, the text and `ESC 8` (save cursor, move, print, restore). It is wrapped in `\[ \]` at the start of the last PS1 line, so readline sees zero width. As in most emulations, typing a long command over it overwrites it until the next prompt.
 
 ### Zsh
 
@@ -82,11 +82,12 @@ Everything is driven by one ordered list of **elements**:
 ### Fish
 
 - `fish_prompt` prints each piece with `printf`. Colors are raw SGR, so all three color modes behave the same as in the other shells.
-- The right prompt is `fish_right_prompt`. Duration comes from fish's built-in `$CMD_DURATION`.
+- The right prompt is `fish_right_prompt`. Duration comes from fish's built-in `$CMD_DURATION`. That variable keeps its value after an empty Enter, so two event handlers (`fish_postexec`, `fish_prompt`) note whether a command ran since the last prompt.
+- A command field checks that its program exists first, because fish reports unknown commands even when stderr is redirected.
 
 ### PowerShell
 
-- `function prompt` builds a string. `$?` and `$LASTEXITCODE` are read on the first line; a cmdlet failure without a native exit code is reported as `1`.
+- `function prompt` builds a string. `$?` and `$LASTEXITCODE` are read on the first line; a cmdlet failure without a native exit code is reported as `1`. `$LASTEXITCODE` is restored after the prompt has run its own programs.
 - `$` / `#` uses `id -u` on Linux/macOS and an Administrator check on Windows.
 - Duration is `EndExecutionTime - StartExecutionTime` of the newest history entry, shown once per entry so an empty Enter doesn't repeat it.
 - The right prompt is emulated as in bash. It is inserted after the last newline of the prompt string, at a column computed from the console width (or `$env:COLUMNS`, or 80).
@@ -97,11 +98,13 @@ Everything is driven by one ordered list of **elements**:
 - **256**: nearest xterm-256 color, skipping 0–15 because those depend on the user's theme.
 - **16**: nearest ANSI color (`30–37`, `90–97`). The preview shows the quantized colors so what you see matches the output.
 
+A background color is reset before a newline in every shell. Terminals fill new lines with the current background when the screen scrolls, which would color the whole next line.
+
 ## Testing
 
 `node tests/run.js` runs:
 
-1. Unit tests for hue shifting, gradients, quantization and the importer (Debian default, tput + `__git_ps1`, robbyrussell, zsh `%F`/truecolor).
+1. Unit tests for hue shifting, gradients, quantization, the preview's `strftime`, cleaning of outside data, and the importer (Debian default, tput + `__git_ps1`, robbyrussell, zsh `%F`/truecolor, window titles, multi-line files, Kali's prompt).
 2. Cross-shell rendering. Every preset and a deliberately hostile "stress" prompt (left and right) are generated for each shell, sourced in the real shell (inside a temporary git repo, with env vars and venv, for exit status 0 with no duration and status 3 after 4.2 s) and rendered: `${PS1@P}` in bash, `print -P` in zsh, `fish_prompt`, and `prompt` in PowerShell. Every shell's left and right output must be byte-identical, and the emulated right prompt must land at the right column. Duration formatting is checked against the preview's formatter from 5 ms to 1 h. Missing shells are skipped locally; CI installs all of them.
 
 ## Possible future work

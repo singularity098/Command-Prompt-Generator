@@ -7,22 +7,29 @@
 
   /* ---------- shell-word unquoting ---------- */
 
-  /* Strip a leading `export PS1=` / `PROMPT=` and unquote the shell word that follows. */
-  function extractValue(input) {
-    var s = String(input).replace(/\r\n?/g, '\n').trim();
-    var m = s.match(/^(?:export\s+|typeset\s+|declare\s+(?:-\w+\s+)?|local\s+)?(PS1|PROMPT|PS2|RPROMPT|RPS1)\s*=\s*([\s\S]*)$/);
-    if (m) return unquoteWord(m[2]);
-    if (/^(\$'|'|")/.test(s)) return unquoteWord(s);
-    // A whole snippet or rc file: use its PS1= / PROMPT= line.
-    var line = s.match(/^[ \t]*(?:export\s+)?(?:PS1|PROMPT)\s*=\s*(.*)$/m);
-    if (line) return unquoteWord(line[1]);
-    return s;
+  /*
+   * Value of the first `NAME=...` assignment that starts a line, or null. `names` is a regex
+   * alternation. The word is read from the whole text, so a quoted value may span several lines.
+   */
+  function assignment(s, names) {
+    var m = new RegExp('^[ \\t]*(?:(?:export|typeset|declare|local|readonly)\\s+(?:-\\w+\\s+)*)?(?:' + names + ')[ \\t]*=[ \\t]*', 'm').exec(s);
+    return m ? readWord(s, m.index + m[0].length)[0] : null;
   }
 
-  /* Value of a `NAME=...` assignment anywhere in the text, or null. */
-  function assignment(s, name) {
-    var m = String(s).match(new RegExp('^[ \\t]*(?:export\\s+)?' + name + '\\s*=\\s*(.*)$', 'm'));
-    return m ? unquoteWord(m[1]) : null;
+  /*
+   * The prompt inside the input: a PS1= / PROMPT= line (on its own or anywhere in a snippet or rc
+   * file), else a right prompt or PS2 line, else a quoted word, else the text as it is.
+   */
+  function extractValue(input) {
+    var s = String(input).replace(/\r\n?/g, '\n');
+    var names = ['PS1|PROMPT', 'RPROMPT|RPS1', 'PS2'];
+    for (var i = 0; i < names.length; i++) {
+      var v = assignment(s, names[i]);
+      if (v != null) return v;
+    }
+    if (/^\s*(\$'|'|")/.test(s)) return unquoteWord(s.trim());
+    // A bare prompt: spaces at either end are part of it, blank lines around it are not.
+    return s.replace(/^(?:[ \t]*\n)+/, '').replace(/\n\s*$/, '');
   }
 
   function ansiC(body) {
@@ -76,9 +83,10 @@
         while (k < s.length && s[k] !== "'") { if (s[k] === '\\' && k + 1 < s.length) { body += s[k] + s[k + 1]; k += 2; } else body += s[k++]; }
         out += ansiC(body); i = k + 1;
       } else if (c === '"') {
-        var q = i + 1;
+        var q = i + 1, sub; // $(...) has its own quotes, so copy it whole
         while (q < s.length && s[q] !== '"') {
           if (s[q] === '\\' && q + 1 < s.length && /[$`"\\\n]/.test(s[q + 1])) { if (s[q + 1] !== '\n') out += s[q + 1]; q += 2; }
+          else if (s[q] === '$' && s[q + 1] === '(' && (sub = matchParen(s, q + 1, '(', ')')) > 0) { out += s.slice(q, sub + 1); q = sub + 1; }
           else out += s[q++];
         }
         i = q + 1;
@@ -94,8 +102,19 @@
   /* ---------- style state ---------- */
   function blankStyle() { return { fg: null, bg: null, bold: false, dim: false, italic: false, underline: false, blink: false, reverse: false, strike: false }; }
 
+  /* `;` separates parameters. `:` separates the parts of one, as in 38:2::255:128:0 or 4:3 (curly underline). */
   function applySgr(st, params) {
-    var p = params === '' ? [0] : params.split(/[;:]/).map(function (x) { return x === '' ? 0 : parseInt(x, 10); });
+    var num = function (x) { return x === '' ? 0 : parseInt(x, 10); };
+    var p = [];
+    String(params).split(';').forEach(function (group) {
+      var part = group.split(':');
+      if (part.length === 1) p.push(num(group));
+      else if (part[0] === '38' || part[0] === '48') {
+        // The color space before r:g:b is optional.
+        if (part[1] === '2') p = p.concat([+part[0], 2], part.slice(part.length > 5 ? 3 : 2).slice(0, 3).map(num));
+        else if (part[1] === '5') p.push(+part[0], 5, num(part[2] || ''));
+      } else p.push(part[0] === '4' && part[1] === '0' ? 24 : num(part[0]));
+    });
     for (var i = 0; i < p.length; i++) {
       var n = p[i];
       if (n === 0) Object.assign(st, blankStyle());
@@ -128,7 +147,7 @@
 
   var ZSH_NAMES = { black: 0, red: 1, green: 2, yellow: 3, blue: 4, magenta: 5, cyan: 6, white: 7, default: -1 };
   function zshColor(spec) {
-    spec = String(spec).trim().toLowerCase();
+    spec = String(spec).trim().toLowerCase().replace(/^%\([!#]\.[^.]*\.([^)]*)\)$/, '$1'); // %(#.blue.green): the non-root color
     if (spec.charAt(0) === '#') return C.normalizeHex(spec);
     if (/^\d+$/.test(spec)) return C.XTERM256[parseInt(spec, 10) & 255];
     var bright = /^(bright|light)?_?/.exec(spec);
@@ -167,9 +186,10 @@
     this.buf = '';
   };
   Builder.prototype.text = function (t) { this.buf += t; };
-  Builder.prototype.style = function (fn) { this.flush(); fn(this.st); };
-  Builder.prototype.field = function (field, props) { this.flush(); this.els.push(this.styled(M.make('field', { field: field, props: props }))); };
-  Builder.prototype.newline = function () { this.flush(); this.els.push(M.make('newline')); };
+  // The failure color belongs to the text right after the conditional: a field or a new color ends it.
+  Builder.prototype.style = function (fn) { this.flush(); var fg = this.st.fg; fn(this.st); if (this.st.fg !== fg) this.pendingFail = undefined; };
+  Builder.prototype.field = function (field, props) { this.flush(); this.pendingFail = undefined; this.els.push(this.styled(M.make('field', { field: field, props: props }))); };
+  Builder.prototype.newline = function () { this.flush(); this.pendingFail = undefined; this.els.push(M.make('newline')); };
   Builder.prototype.done = function () { this.flush(); return { elements: this.els, warnings: this.warnings }; };
 
   function sameStyle(a, b) {
@@ -300,7 +320,7 @@
     b.field('env', { name: name, pre: '', suf: '', sample: name.toLowerCase() });
   }
 
-  var OH_MY_ZSH_COLOR = /^\$\{?(fg|fg_bold|fg_no_bold|bg|bg_bold)\[(\w+)\]\}?/;
+  var OH_MY_ZSH_COLOR = /^\$\{?(fg|fg_bold|fg_no_bold|bg|bg_bold|FG|BG)\[(\w+)\]\}?/; // FG/BG take a 256-color number
 
   /* Handle `$`-forms common to bash and zsh. Returns the new index, or -1 if not handled. */
   function parseDollar(b, s, i) {
@@ -309,7 +329,7 @@
     if (omz) {
       b.style(function (st) {
         var col = zshColor(omz[2]);
-        if (omz[1].indexOf('bg') === 0) st.bg = col; else st.fg = col;
+        if (/^bg/i.test(omz[1])) st.bg = col; else st.fg = col;
         if (omz[1] === 'fg_bold' || omz[1] === 'bg_bold') st.bold = true;
         if (omz[1] === 'fg_no_bold') st.bold = false;
       });
@@ -335,6 +355,8 @@
         b.field(f, f === 'venv' ? { pre: ref[0] || '', suf: ref[1] || '' } : { name: alt[1], pre: ref[0] || '', suf: ref.length > 1 ? ref[1] : '', sample: '' });
         return close + 1;
       }
+      if (/^PWD##\*\/$/.test(inner)) { b.field('cwdBase'); return close + 1; }
+      if (/^PWD\/#?"?\$\{?HOME\}?"?\/\\?~$/.test(inner)) { b.field('cwd'); return close + 1; }
       var name = inner.replace(/^[#!]/, '').match(/^(\w+|\?)/);
       if (name) handleVar(b, name[1]);
       return close + 1;
@@ -344,21 +366,23 @@
     return -1;
   }
 
+  /* End of a window title: BEL or ESC \, raw or still written as a bash escape (\a, \007, \e\\). */
+  var OSC_END = /\x07|\x1b\\|\\a|\\007|\\(?:[eE]|033)\\\\/;
+
   /* Raw escape sequences (after $'..' decoding or a literal ESC). */
   function parseEsc(b, s, i) {
-    if (s[i + 1] === '[') {
-      var m = s.slice(i + 2).match(/^([0-9;:]*)([A-Za-z])/);
-      if (m) {
-        if (m[2] === 'm') b.style(function (st) { applySgr(st, m[1]); });
-        return i + 2 + m[0].length;
-      }
+    var rest = s.slice(i + 1), m;
+    if (rest[0] === '[' && (m = rest.match(/^\[([0-?]*)[ -\/]*([@-~])/))) {
+      if (m[2] === 'm' && /^[0-9;:]*$/.test(m[1])) b.style(function (st) { applySgr(st, m[1]); });
+      return i + 1 + m[0].length;
     }
-    if (s[i + 1] === ']') { // OSC (e.g. window title): skip to BEL or ST
-      var bel = s.indexOf('\x07', i), st = s.indexOf(ESC + '\\', i + 1);
-      var e = [bel, st].filter(function (x) { return x >= 0; }).sort(function (x, y) { return x - y; })[0];
-      if (e === undefined) return s.length;
-      return e === st ? st + 2 : bel + 1;
+    if (rest[0] === ']') { // OSC (e.g. window title): not part of the prompt
+      if ((m = OSC_END.exec(rest))) return i + 1 + m.index + m[0].length;
+      m = /\\\]|%\}/.exec(rest); // unterminated: at most the rest of its \[ \] or %{ %}
+      return m ? i + 1 + m.index : s.length;
     }
+    // Character sets such as ESC ( B (part of `tput sgr0`), and two-character ones such as ESC 7.
+    if ((m = rest.match(/^(?:[()*+][ -~]|[78=>cDEHMNOZ])/))) return i + 1 + m[0].length;
     return i + 1;
   }
 
@@ -388,7 +412,7 @@
         if (n === 'n') { b.newline(); i += 2; continue; }
         if (n === '[' || n === ']' || n === 'a' || n === 'r') { i += 2; continue; }
         if (n === 'e' || n === 'E') { s = s.slice(0, i) + ESC + s.slice(i + 2); continue; }
-        var oct = s.slice(i + 1).match(/^0?[0-7]{2,3}/);
+        var oct = s.slice(i + 1).match(/^[0-7]{1,3}/);
         if (oct) { s = s.slice(0, i) + String.fromCharCode(parseInt(oct[0], 8)) + s.slice(i + 1 + oct[0].length); continue; }
         var hex = s.slice(i + 1).match(/^x([0-9a-fA-F]{1,2})/);
         if (hex) { s = s.slice(0, i) + String.fromCharCode(parseInt(hex[1], 16)) + s.slice(i + 1 + hex[0].length); continue; }
@@ -401,6 +425,7 @@
         if (e > 0) { handleCommand(b, s.slice(i + 1, e)); i = e + 1; continue; }
       }
       if (c === '\n') { b.newline(); i++; continue; }
+      if (/[\x00-\x02\x07\r]/.test(c)) { i++; continue; } // bell and non-printing markers, not text
       b.text(c); i++;
     }
     return b.done();
@@ -449,9 +474,11 @@
         var num = rest.match(/^(-?\d+)([~\/dcC.])/);
         if (num) {
           var depth = Math.abs(parseInt(num[1], 10));
-          if (depth <= 1) b.field('cwdBase'); else b.field('cwdTrim', { depth: depth });
+          if (depth === 0) b.field(num[2] === '~' ? 'cwd' : 'cwdAbs'); else if (depth === 1) b.field('cwdBase'); else b.field('cwdTrim', { depth: depth });
           i += 1 + num[0].length; continue;
         }
+        var trunc = rest.match(/^-?\d*([<>])[^<>]*\1/); // %30<..< cuts long text; there is no element for that
+        if (trunc) { i += 1 + trunc[0].length; continue; }
         var n = s[i + 1];
         if (n === '(') {
           var t = splitTernary(s, i + 1);
@@ -460,12 +487,13 @@
         }
         if (n === 'D' && s[i + 2] === '{') {
           var close = s.indexOf('}', i);
-          b.field('time', { fmt: s.slice(i + 3, close < 0 ? s.length : close) || '%H:%M:%S' });
+          var fmt = s.slice(i + 3, close < 0 ? s.length : close);
+          b.field('time', { fmt: fmt.replace(/\\([$`\\])/g, '$1').replace(/\\(.)/g, '$1') || '%H:%M:%S' });
           i = close < 0 ? s.length : close + 1; continue;
         }
         if ((n === 'F' || n === 'K') ) {
           var spec = null, adv = 2;
-          if (s[i + 2] === '{') { var cl = s.indexOf('}', i); spec = s.slice(i + 3, cl); adv = cl - i + 1; }
+          if (s[i + 2] === '{') { var cl = s.indexOf('}', i); if (cl < 0) cl = s.length; spec = s.slice(i + 3, cl); adv = cl - i + 1; }
           else { var dg = rest.slice(1).match(/^\d+/); if (dg) { spec = dg[0]; adv = 2 + dg[0].length; } }
           b.style(function (st) { st[n === 'F' ? 'fg' : 'bg'] = spec != null ? zshColor(spec) : null; });
           i += adv; continue;
@@ -496,15 +524,17 @@
         if (e > 0) { handleCommand(b, s.slice(i + 1, e)); i = e + 1; continue; }
       }
       if (c === '\n') { b.newline(); i++; continue; }
+      if (/[\x00-\x02\x07\r]/.test(c)) { i++; continue; } // bell and non-printing markers, not text
       b.text(c); i++;
     }
   }
 
   function handleTernary(b, t) {
     var cond = t.cond;
-    if (cond === '!') {
-      // root vs normal: %(!.#.$) is the prompt character; otherwise show the non-root branch.
-      if (/^#$/.test(t.a) && /^(\$|%%|>|\\\$)$/.test(t.b)) { b.field('promptChar'); return; }
+    if (cond === '!' || cond === '#') {
+      // root vs normal: %(!.#.$) is the prompt character, in the non-root color; otherwise show the non-root branch.
+      var root = probeZsh(t.a, b.st), user = probeZsh(t.b, b.st);
+      if (root.text === '#' && /^[$%>]$/.test(user.text)) { b.style(function (st) { Object.assign(st, user.style); }); b.field('promptChar'); return; }
       parseZshInto(b, t.b);
       return;
     }
@@ -528,7 +558,10 @@
       parseZshInto(b, t.a);
       return;
     }
-    // Other conditions (path depth, jobs, ...): keep the "true" branch.
+    // %(4~|…/%3~|%~) and %(5~|%-1~/…/%3~|%4~): a path cut to its last N directories.
+    var cut = /^-?\d*[~\/dcC.]$/.test(cond) && t.a.match(/^(?:%-1[~\/]\/)?(?:…|\.{2,3})\/%(\d+)[~\/dcC.]$/);
+    if (cut) { b.field('cwdTrim', { depth: parseInt(cut[1], 10) }); return; }
+    // Other conditions (jobs, ...): keep the "true" branch.
     parseZshInto(b, t.a);
   }
 
@@ -540,48 +573,45 @@
   }
 
   function detect(s) {
+    s = s.replace(/([\\%]D\{)[^}]*\}/g, '$1}'); // strftime codes look like zsh escapes
     var bash = (s.match(/\\[uhHwWtTdAnj$@!sv\[\]]|\\D\{/g) || []).length;
     var zsh = (s.match(/%[nmM~#\/dcCjBbUuSs*Tt@?fk]|%[FK]\{|%D\{|%\d+[~\/dcC]|%\(|\$fg\[|\$fg_bold\[|\$reset_color/g) || []).length;
     return zsh > bash ? 'zsh' : 'bash';
   }
 
-  /* Public entry point. syntax: 'auto' | 'bash' | 'zsh'. */
-  /* Rebuild elements from a `# command-prompt-generator-design: {...}` comment (older snippets: `command-prompt-gen-design:` or `prompt-generator-design:`). */
-  function fromDesign(list) {
-    return (Array.isArray(list) ? list : []).map(function (d) {
-      if (!d || (d.kind !== 'text' && d.kind !== 'field' && d.kind !== 'newline')) return null;
-      if (d.kind === 'field' && !M.FIELDS[d.field]) return null;
-      var opts = { text: d.text, field: d.field, props: d.props || {}, fg: d.fg || null, bg: d.bg || null };
-      M.STYLE_KEYS.forEach(function (k) { opts[k] = !!d[k]; });
-      return M.make(d.kind, opts);
-    }).filter(Boolean);
-  }
+  function singleLine(list) { return list.filter(function (e) { return e.kind !== 'newline'; }); }
 
+  /*
+   * Public entry point. syntax: 'auto' | 'bash' | 'zsh'.
+   * A snippet with a `# command-prompt-generator-design: {...}` comment (older ones say
+   * `command-prompt-gen-design:` or `prompt-generator-design:`) is restored from it exactly.
+   */
   function importPrompt(input, syntax) {
-    var text = String(input);
+    var text = String(input).replace(/\r\n?/g, '\n');
     var design = text.match(/^[ \t]*#\s*(?:command-prompt-generator|command-prompt-gen|prompt-generator)-design:\s*(\{.*\})\s*$/m);
     if (design) {
       try {
         var d = JSON.parse(design[1]);
-        return { elements: fromDesign(d.left), right: fromDesign(d.right), warnings: [], syntax: 'design', exact: true };
+        return { elements: M.fromData(d.left), right: singleLine(M.fromData(d.right)), warnings: [], syntax: 'design', exact: true };
       } catch (e) { /* fall through to parsing the code */ }
     }
     var fns = generatedFunctions(text);
-    var value = extractValue(input);
-    var kind = !syntax || syntax === 'auto' ? detect(value) : syntax;
-    if (kind === 'auto' || (!syntax || syntax === 'auto')) {
-      if (/^[ \t]*PROMPT=\$'/m.test(text) || /^setopt PROMPT_SUBST$/m.test(text)) kind = 'zsh';
+    var value = extractValue(text);
+    var kind = syntax;
+    if (!syntax || syntax === 'auto') {
+      kind = /^[ \t]*PROMPT=\$'/m.test(text) || /^setopt PROMPT_SUBST$/m.test(text) ? 'zsh' : detect(value);
     }
     var res = kind === 'zsh' ? parseZsh(value, fns) : parseBash(value, fns);
     res.syntax = kind;
-    // A whole Command Prompt Generator snippet also carries the right prompt.
-    var rvalue = kind === 'zsh' ? assignment(text, 'RPROMPT') : assignment(text, '__pg_rps1');
-    if (rvalue != null && /^[ \t]*(?:PS1|PROMPT)\s*=/m.test(text)) {
+    // The right prompt next to it: RPROMPT / RPS1 in zsh, __pg_rps1 in a generated bash snippet.
+    var rvalue = assignment(text, kind === 'zsh' ? 'RPROMPT|RPS1' : '__pg_rps1');
+    if (assignment(text, 'PS1|PROMPT') == null) {
+      if (assignment(text, 'RPROMPT|RPS1') != null) res.target = 'right'; // only a right prompt
+    } else if (rvalue != null) {
       var r = kind === 'zsh' ? parseZsh(rvalue, fns) : parseBash(rvalue, fns);
-      res.right = r.elements.filter(function (e) { return e.kind !== 'newline'; });
+      res.right = singleLine(r.elements);
       res.warnings = res.warnings.concat(r.warnings);
     }
-    if (/^\s*(?:export\s+|typeset\s+)?(RPROMPT|RPS1)\s*=/.test(String(input))) res.target = 'right';
     if (!res.elements.length) res.warnings.push('Nothing to import.');
     return res;
   }

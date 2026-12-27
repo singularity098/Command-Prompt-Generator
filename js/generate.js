@@ -35,9 +35,12 @@
   /* ---------- quoting helpers ---------- */
   function shSingle(s) { return "'" + String(s == null ? '' : s).replace(/'/g, "'\\''") + "'"; }
   function fishSingle(s) { return "'" + String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/'/g, "\\'") + "'"; }
-  function psSingle(s) { return "'" + String(s == null ? '' : s).replace(/'/g, "''") + "'"; }
+  // PowerShell also accepts the curly quotes U+2018-201B as single quotes, so they need doubling too.
+  function psSingle(s) { return "'" + String(s == null ? '' : s).replace(/['\u2018-\u201b]/g, '$&$&') + "'"; }
   function sanitizeFmt(f) { return String(f || '%H:%M:%S').replace(/[{}\n]/g, ''); }
-  function envName(n) { return String(n || '').replace(/[^A-Za-z0-9_]/g, '') || 'HOME'; }
+  function envName(n) { return String(n || '').replace(/[^A-Za-z0-9_]/g, '').replace(/^\d+/, '') || 'HOME'; }
+  /* A blank command would leave an empty { } group, which is a syntax error for the whole file. */
+  function command(p, blank) { return String(p.cmd == null ? '' : p.cmd).trim() || blank; }
   function durMinMs(p) { return Math.max(0, Math.round((parseFloat(p.min) || 0) * 1000)); }
   function durStyle(p) { return p.style === 'seconds' ? 'seconds' : 'auto'; }
 
@@ -62,9 +65,25 @@
     return '# ' + DESIGN_TAG + ' ' + JSON.stringify(d).replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029');
   }
 
-  function uses(lists, field) {
-    return lists.some(function (l) { return l.some(function (e) { return e.field === field; }); });
+  /*
+   * Emoji and East Asian characters take two columns. The emulated right prompts (bash, PowerShell)
+   * have to measure themselves, so list the wide characters their fixed text uses.
+   */
+  var WIDE = /\p{Emoji_Presentation}|[\u1100-\u115f\u2e80-\u303e\u3041-\ua4cf\ua960-\ua97c\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff01-\uff60\uffe0-\uffe6\u{20000}-\u{3fffd}]/u;
+  function wideChars(elements) {
+    var seen = [];
+    elements.forEach(function (el) {
+      var p = el.props || {};
+      Array.from([el.text, p.pre, p.suf, p.text, p.tpl].join('')).forEach(function (c) { if (WIDE.test(c) && seen.indexOf(c) < 0) seen.push(c); });
+    });
+    return seen;
   }
+
+  /*
+   * True when the element can leave a background color on. Terminals fill a new line with the current
+   * background when they scroll, so it has to be reset before a newline or it colors the whole next line.
+   */
+  function hasBg(el) { return !!(el.bg || (el.field === 'exit' && el.props && el.props.failBg)); }
 
   /* ---------- helpers shared by bash & zsh (POSIX-ish syntax) ---------- */
   var SH_HELPERS = {
@@ -94,8 +113,11 @@
     return out;
   }
 
+  /* strftime format inside \D{...} in PS1='...': bash reads it raw, so only the quote needs care. */
+  function bashFmt(f) { return sanitizeFmt(f).replace(/'/g, "'\\''"); }
+
   var BASH_TOKENS = {
-    user: '\\u', host: '\\h', fqdn: '\\H', promptChar: '\\$', cwd: '\\w', cwdBase: '\\W', cwdAbs: '$PWD',
+    user: '\\u', host: '\\h', fqdn: '\\H', promptChar: '\\$', cwd: '\\w', cwdBase: '\\W', cwdAbs: '${PWD}',
     jobs: '\\j', history: '\\!', shell: '\\s', shellVer: '\\v', tty: '\\l'
   };
 
@@ -104,16 +126,17 @@
    * markers=false leaves out \[ \] (used for the right prompt, which is printed inside one big \[ \]).
    */
   function bashLines(elements, mode, ctx, markers) {
-    var lines = [''], cur = null;
+    var lines = [''], cur = null, bg = false;
     var open = markers ? '\\[' : '', close = markers ? '\\]' : '';
     function add(s) { lines[lines.length - 1] += s; }
     function fn(body) { var name = '__pg_f' + (++ctx.n); ctx.fns.push(name + '() { ' + body + '; }'); return '$(' + name + ')'; }
     function setStyle(params) { if (params !== cur) { add(open + '\\e[' + params + 'm' + close); cur = params; } }
 
     elements.forEach(function (el) {
-      if (el.kind === 'newline') { lines.push(''); return; }
-      if (el.kind === 'text') { if (el.text) { setStyle(sgrParams(el, mode)); add(bashText(el.text)); } return; }
+      if (el.kind === 'newline') { if (bg) { setStyle('0'); bg = false; } lines.push(''); return; }
+      if (el.kind === 'text') { if (el.text) { setStyle(sgrParams(el, mode)); bg = hasBg(el); add(bashText(el.text)); } return; }
       var p = el.props || {};
+      bg = hasBg(el);
       if (el.field === 'exit') {
         ctx.status = true; ctx.helpers.exitSgr = ctx.helpers.exitText = true;
         add(open + fn('__pg_exit_sgr ' + shSingle(sgrParams(el, mode)) + ' ' + shSingle(failParams(el, mode))) + close);
@@ -124,7 +147,7 @@
       setStyle(sgrParams(el, mode));
       if (BASH_TOKENS[el.field]) { add(BASH_TOKENS[el.field]); return; }
       switch (el.field) {
-        case 'time': add('\\D{' + sanitizeFmt(p.fmt) + '}'); break;
+        case 'time': add('\\D{' + bashFmt(p.fmt) + '}'); break;
         case 'cwdTrim': ctx.helpers.cwdTrim = true; add(fn('__pg_cwd_trim ' + Math.max(1, p.depth | 0))); break;
         case 'git': ctx.helpers.git = true; add(fn('__pg_git ' + shSingle(p.pre) + ' ' + shSingle(p.suf))); break;
         case 'gitDirty': ctx.helpers.gitDirty = true; add(fn('__pg_git_dirty ' + shSingle(p.text))); break;
@@ -139,7 +162,7 @@
           add(fn('[ -n "${' + v + '}" ] && printf \'%s%s%s\' ' + shSingle(p.pre) + ' "${' + v + '}" ' + shSingle(p.suf) + '; return 0'));
           break;
         }
-        case 'cmd': add(fn('{ ' + (p.cmd || 'true') + '\n} 2>/dev/null | tr -d \'\\n\'')); break;
+        case 'cmd': add(fn('{ ' + command(p, 'true') + '\n} 2>/dev/null | tr -d \'\\n\'')); break;
       }
     });
     if (cur !== '0') add(open + '\\e[0m' + close);
@@ -158,30 +181,46 @@
         out.push('__pg_timer_start() { [ -n "$__pg_t0" ] && return; __pg_t0=${EPOCHREALTIME/[.,]/}; __pg_t0=${__pg_t0:-${SECONDS}000000}; }');
         out.push('__pg_save_status() {\n  __pg_status=$?\n  if [ -n "$__pg_t0" ]; then\n    local t=${EPOCHREALTIME/[.,]/}; t=${t:-${SECONDS}000000}\n    __pg_dur=$(( (t - __pg_t0) / 1000 ))\n  else\n    __pg_dur=0\n  fi\n}');
         out.push('__pg_timer_reset() { __pg_t0=; }');
-        out.push("[ -n \"$(trap -p DEBUG)\" ] || trap '__pg_timer_start' DEBUG");
+        // Passing "$_" on keeps it as the user's last argument: bash sets $_ again after the trap's own command.
+        out.push("[ -n \"$(trap -p DEBUG)\" ] || trap '__pg_timer_start \"$_\"' DEBUG");
       } else {
         out.push('__pg_save_status() { __pg_status=$?; }');
       }
       // Run first so $? is still the user's command; works with PROMPT_COMMAND as a string or (bash 5.1+) an array.
-      var tail = ctx.duration ? ' __pg_timer_reset' : '';
       out.push('if [[ "${PROMPT_COMMAND[*]}" != *__pg_save_status* ]]; then\n' +
         '  if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then\n' +
-        '    PROMPT_COMMAND=(__pg_save_status "${PROMPT_COMMAND[@]}"' + tail + ')\n' +
+        '    PROMPT_COMMAND=(__pg_save_status "${PROMPT_COMMAND[@]}")\n' +
         '  else\n' +
-        '    PROMPT_COMMAND="__pg_save_status${PROMPT_COMMAND:+;$PROMPT_COMMAND}' + (ctx.duration ? ';__pg_timer_reset' : '') + '"\n' +
+        '    PROMPT_COMMAND="__pg_save_status${PROMPT_COMMAND:+;$PROMPT_COMMAND}"\n' +
         '  fi\n' +
         'fi');
+      // Checked on its own, so adding a duration to a prompt that is already loaded still works. Joined
+      // with a newline because an existing PROMPT_COMMAND may end in ";", and ";;" is a syntax error.
+      if (ctx.duration) {
+        out.push('if [[ "${PROMPT_COMMAND[*]}" != *__pg_timer_reset* ]]; then\n' +
+          '  if [[ "$(declare -p PROMPT_COMMAND 2>/dev/null)" == "declare -a"* ]]; then\n' +
+          '    PROMPT_COMMAND+=(__pg_timer_reset)\n' +
+          '  else\n' +
+          '    PROMPT_COMMAND+=$\'\\n__pg_timer_reset\'\n' +
+          '  fi\n' +
+          'fi');
+      }
+      // Like PS1 below: an exported PROMPT_COMMAND would call these functions in shells that don't have them.
+      out.push('export -n PROMPT_COMMAND');
     }
     if (ctx.helpers.venv) out.push('export VIRTUAL_ENV_DISABLE_PROMPT=1');
     if (ctx.helpers.cwdTrim) {
-      out.push('__pg_cwd_trim() {\n  local p=${PWD/#$HOME/\\~} IFS=/\n  local -a a\n  read -ra a <<<"$p"\n  if (( ${#a[@]} > $1 + 1 )); then printf \'…/%s\' "${a[*]: -$1}"; else printf \'%s\' "$p"; fi\n}');
+      out.push('__pg_cwd_trim() {\n  local p=$PWD IFS=/\n  [[ -n $HOME && "$p/" == "$HOME"/* ]] && p="~${p#"$HOME"}"\n  local -a a\n  read -ra a <<<"$p"\n  if (( ${#a[@]} > $1 + 1 )); then printf \'…/%s\' "${a[*]: -$1}"; else printf \'%s\' "$p"; fi\n}');
     }
     SH_HELPER_ORDER.forEach(function (k) { if (ctx.helpers[k]) out.push(SH_HELPERS[k]); });
     out = out.concat(ctx.fns);
     if (rps) {
+      var wide = wideChars(right);
       // Bash has no right prompt: print it at the right edge of the input line, then put the cursor back.
       out.push("__pg_rps1='" + rps + "'");
-      out.push('__pg_rprompt() {\n  local r=${__pg_rps1@P} p c\n  p=$r\n  while [[ $p =~ $\'\\e\'\\[[0-9\\;]*m ]]; do p=${p/"${BASH_REMATCH[0]}"/}; done\n  c=$(( ${COLUMNS:-80} - ${#p} + 1 )); (( c < 1 )) && c=1\n  printf \'\\e7\\e[%dG%s\\e8\' "$c" "$r"\n}');
+      out.push('__pg_rprompt() {\n  local r=${__pg_rps1@P} p c\n  p=$r\n  while [[ $p =~ $\'\\e\'\\[[0-9\\;]*m ]]; do p=${p/"${BASH_REMATCH[0]}"/}; done\n' +
+        (wide.length ? '  p+=${p//[!' + wide.join('') + ']/}  # these take two columns\n' : '') +
+        '  c=$(( ${COLUMNS:-80} - ${#p} + 1 )); (( c < 1 )) && c=1\n  printf \'\\e7\\e[%dG%s\\e8\' "$c" "$r"\n}');
       lines[lines.length - 1] = '\\[$(__pg_rprompt)\\]' + lines[lines.length - 1];
     }
     out.push("PS1='" + lines.join('\\n') + "'");
@@ -209,13 +248,21 @@
     return out;
   }
 
+  /*
+   * strftime format inside %D{...} in PROMPT=$'...': like zshText, but % is strftime's own, and %D{}
+   * removes one more level of backslashes.
+   */
+  function zshFmt(f) {
+    return sanitizeFmt(f).replace(/[\\$`']/g, function (c) { return c === '\\' ? '\\\\\\\\\\\\\\\\' : c === "'" ? "\\'" : '\\\\' + c; });
+  }
+
   var ZSH_TOKENS = {
     user: '%n', host: '%m', fqdn: '%M', promptChar: '%(!.#.\\\\$)', cwd: '%~', cwdBase: '%1~', cwdAbs: '%/',
     jobs: '%j', history: '%!', shell: 'zsh', shellVer: '${ZSH_VERSION}', tty: '%l'
   };
 
   function zshPrompt(elements, mode, ctx) {
-    var ps = '', cur = null;
+    var ps = '', cur = null, bg = false;
     // zsh runs prompt expansion on substituted output, so any % it prints must be doubled.
     function fn(body) {
       var name = '__pg_f' + (++ctx.n);
@@ -225,9 +272,10 @@
     function setStyle(params) { if (params !== cur) { ps += '%{\\e[' + params + 'm%}'; cur = params; } }
 
     elements.forEach(function (el) {
-      if (el.kind === 'newline') { ps += '\\n'; return; }
-      if (el.kind === 'text') { if (el.text) { setStyle(sgrParams(el, mode)); ps += zshText(el.text); } return; }
+      if (el.kind === 'newline') { if (bg) { setStyle('0'); bg = false; } ps += '\\n'; return; }
+      if (el.kind === 'text') { if (el.text) { setStyle(sgrParams(el, mode)); bg = hasBg(el); ps += zshText(el.text); } return; }
       var p = el.props || {};
+      bg = hasBg(el);
       if (el.field === 'exit') {
         ctx.status = true; ctx.helpers.exitSgr = ctx.helpers.exitText = true;
         ps += '%{' + fn('__pg_exit_sgr ' + shSingle(sgrParams(el, mode)) + ' ' + shSingle(failParams(el, mode))) + '%}';
@@ -238,7 +286,7 @@
       setStyle(sgrParams(el, mode));
       if (ZSH_TOKENS[el.field]) { ps += ZSH_TOKENS[el.field]; return; }
       switch (el.field) {
-        case 'time': ps += '%D{' + sanitizeFmt(p.fmt) + '}'; break;
+        case 'time': ps += '%D{' + zshFmt(p.fmt) + '}'; break;
         case 'cwdTrim': ctx.helpers.cwdTrim = true; ps += fn('__pg_cwd_trim ' + Math.max(1, p.depth | 0)); break;
         case 'git': ctx.helpers.git = true; ps += fn('__pg_git ' + shSingle(p.pre) + ' ' + shSingle(p.suf)); break;
         case 'gitDirty': ctx.helpers.gitDirty = true; ps += fn('__pg_git_dirty ' + shSingle(p.text)); break;
@@ -253,7 +301,7 @@
           ps += fn('[[ -n "${' + v + '}" ]] && printf \'%s%s%s\' ' + shSingle(p.pre) + ' "${' + v + '}" ' + shSingle(p.suf) + '; return 0');
           break;
         }
-        case 'cmd': ps += fn('{ ' + (p.cmd || 'true') + '\n} 2>/dev/null | tr -d \'\\n\''); break;
+        case 'cmd': ps += fn('{ ' + command(p, 'true') + '\n} 2>/dev/null | tr -d \'\\n\''); break;
       }
     });
     if (cur !== '0') ps += '%{\\e[0m%}';
@@ -279,27 +327,42 @@
     }
     if (ctx.helpers.venv) out.push('export VIRTUAL_ENV_DISABLE_PROMPT=1');
     if (ctx.helpers.cwdTrim) {
-      out.push('__pg_cwd_trim() {\n  local p=${PWD/#$HOME/\\~}\n  local -a a\n  a=("${(@s:/:)p}")\n  if (( ${#a} > $1 + 1 )); then printf \'…/%s\' "${(j:/:)a[-$1,-1]}"; else printf \'%s\' "$p"; fi\n}');
+      out.push('__pg_cwd_trim() {\n  local p=$PWD\n  [[ -n $HOME && "$p/" == "$HOME"/* ]] && p="~${p#"$HOME"}"\n  local -a a\n  a=("${(@s:/:)p}")\n  if (( ${#a} > $1 + 1 )); then printf \'…/%s\' "${(j:/:)a[-$1,-1]}"; else printf \'%s\' "$p"; fi\n}');
     }
     SH_HELPER_ORDER.forEach(function (k) { if (ctx.helpers[k]) out.push(SH_HELPERS[k]); });
     out = out.concat(ctx.fns);
     out.push("PROMPT=$'" + ps + "'");
     out.push(rps != null ? "RPROMPT=$'" + rps + "'" : "RPROMPT=''");
+    // As in bash: don't leak a prompt that needs these functions into shells that don't have them.
+    out.push('typeset -g +x PROMPT RPROMPT');
     out.push('# <<< command-prompt-generator (zsh) <<<');
     return out.join('\n') + '\n';
   }
 
   /* ======================= FISH ======================= */
+  // The directory with $HOME as ~, only where $HOME is a whole path component (not /home/al in /home/alice).
+  var FISH_TILDE = "(string replace -r -- '^'(string escape --style=regex -- $HOME)'(?=/|$)' '~' $PWD)";
+  /*
+   * fish reports an unknown command on the terminal even when stderr is redirected, so a tool that
+   * isn't installed (kubectl, node) would print an error with every prompt. Look before running it.
+   */
+  function fishCommand(p) {
+    var cmd = command(p, 'true'), m = cmd.match(/^([\w.+-]+)(?=[\s;|]|$)/);
+    var keyword = /^(and|or|not|if|while|for|switch|begin|function|end|else|case|command|builtin|exec|time)$/;
+    return m && !keyword.test(m[1]) && cmd !== 'true' ? 'type -q ' + m[1] + '; and ' + cmd : cmd;
+  }
+
   function fishBody(elements, mode, ctx) {
-    var body = [], cur = null;
+    var body = [], cur = null, bg = false;
     var I = '    ';
     function setStyle(params) { if (params !== cur) { body.push(I + "printf '\\e[" + params + "m'"); cur = params; } }
     function out(expr) { body.push(I + "printf '%s' " + expr); }
 
     elements.forEach(function (el) {
-      if (el.kind === 'newline') { body.push(I + "printf '\\n'"); return; }
-      if (el.kind === 'text') { if (el.text) { setStyle(sgrParams(el, mode)); out(fishSingle(el.text)); } return; }
+      if (el.kind === 'newline') { if (bg) { setStyle('0'); bg = false; } body.push(I + "printf '\\n'"); return; }
+      if (el.kind === 'text') { if (el.text) { setStyle(sgrParams(el, mode)); bg = hasBg(el); out(fishSingle(el.text)); } return; }
       var p = el.props || {};
+      bg = hasBg(el);
       if (el.field === 'exit') {
         body.push(I + 'if test $__pg_status -eq 0');
         body.push(I + I + "printf '\\e[" + sgrParams(el, mode) + "m'");
@@ -317,12 +380,12 @@
         case 'host': out('(prompt_hostname)'); break;
         case 'fqdn': out('(hostname)'); break;
         case 'promptChar': out("(fish_is_root_user; and echo '#'; or echo '$')"); break;
-        case 'cwd': out("(string replace -r -- '^'(string escape --style=regex -- $HOME) '~' $PWD)"); break;
+        case 'cwd': out(FISH_TILDE); break;
         case 'cwdBase': out("(test \"$PWD\" = \"$HOME\"; and echo '~'; or basename -- $PWD)"); break;
         case 'cwdAbs': out('$PWD'); break;
         case 'cwdTrim': ctx.trim = true; out('(__pg_cwd_trim ' + Math.max(1, p.depth | 0) + ')'); break;
         case 'time': out('(date ' + fishSingle('+' + sanitizeFmt(p.fmt)) + ')'); break;
-        case 'jobs': out('(count (jobs -p))'); break;
+        case 'jobs': out('(count (jobs -g))'); break;
         case 'history': out('(math (count $history) + 1)'); break;
         case 'shell': out("'fish'"); break;
         case 'shellVer': out('$FISH_VERSION'); break;
@@ -353,7 +416,7 @@
           body.push(I + 'set -q ' + v + '; and test -n "$' + v + '"; and printf \'%s%s%s\' ' + fishSingle(p.pre) + ' "$' + v + '" ' + fishSingle(p.suf));
           break;
         }
-        case 'cmd': out('(begin; ' + (p.cmd || 'true') + '\nend 2>/dev/null | string join \'\')'); break;
+        case 'cmd': out('(begin; ' + fishCommand(p) + '\nend 2>/dev/null | string join \'\')'); break;
       }
     });
     if (cur !== '0') body.push(I + "printf '\\e[0m'");
@@ -369,7 +432,7 @@
     if (ctx.venv) out.push('set -gx VIRTUAL_ENV_DISABLE_PROMPT 1');
     if (ctx.trim) {
       out.push('function __pg_cwd_trim');
-      out.push("    set -l p (string replace -r -- '^'(string escape --style=regex -- $HOME) '~' $PWD)");
+      out.push('    set -l p ' + FISH_TILDE);
       out.push('    set -l a (string split / -- $p)');
       out.push('    if test (count $a) -gt (math $argv[1] + 1)');
       out.push("        printf '…/%s' (string join / -- $a[(math -$argv[1])..-1])");
@@ -395,7 +458,19 @@
       out.push('end');
     }
     var head = ['    set -l __pg_status $status'];
-    if (ctx.duration) head.push('    set -l __pg_dur (math -s0 "0$CMD_DURATION")');
+    if (ctx.duration) {
+      // $CMD_DURATION keeps its value after an empty Enter, so note whether a command ran since the last prompt.
+      out.push('function __pg_ran --on-event fish_postexec');
+      out.push('    set -g __pg_fresh 1');
+      out.push('end');
+      out.push('function __pg_new_prompt --on-event fish_prompt');
+      out.push('    set -g __pg_stale 1');
+      out.push('    set -q __pg_fresh; and set -g __pg_stale 0');
+      out.push('    set -e __pg_fresh');
+      out.push('end');
+      head.push('    set -l __pg_dur (math -s0 "0$CMD_DURATION")');
+      head.push('    test "$__pg_stale" = 1; and set __pg_dur 0');
+    }
     out.push('function fish_prompt');
     out = out.concat(head, lbody);
     out.push('end');
@@ -407,18 +482,35 @@
   }
 
   /* ======================= POWERSHELL ======================= */
-  var PS_HOME = '(\'^\' + [regex]::Escape($HOME))';
+  var PS_HOME = '(\'^\' + [regex]::Escape($HOME) + \'(?=[\\\\/]|$)\')'; // $HOME as a whole path component
+
+  /* Get-Date -UFormat lacks a few strftime codes; build those with .NET formats and join the pieces. */
+  function pwshTime(fmt) {
+    var parts = [], buf = '';
+    function flush() { if (buf) parts.push('(Get-Date -UFormat ' + psSingle(buf) + ')'); buf = ''; }
+    fmt.split(/(%[-_0^]?[A-Za-z%])/).forEach(function (t) {
+      var expr = t === '%P' ? "(Get-Date -Format 'tt').ToLower()"
+        : t === '%z' ? "(Get-Date -Format 'zzz').Replace(':', '')"
+        : /^%-[deHIjklMmS]$/.test(t) ? "((Get-Date -UFormat '%" + t[2] + "').Trim() -replace '^0+(?=.)', '')"
+        : null;
+      if (expr) { flush(); parts.push(expr); } else buf += t;
+    });
+    flush();
+    return parts.length === 1 ? parts[0] : '(' + parts.join(' + ') + ')';
+  }
 
   function pwshBody(elements, mode, ctx, v) {
-    var body = [], cur = null;
+    var body = [], cur = null, bg = false;
     var I = '    ';
     function setStyle(params) { if (params !== cur) { body.push(I + v + ' += $e + ' + psSingle('[' + params + 'm')); cur = params; } }
     function out(expr) { body.push(I + v + ' += ' + expr); }
 
     elements.forEach(function (el) {
-      if (el.kind === 'newline') { out('"`n"'); return; }
-      if (el.kind === 'text') { if (el.text) { setStyle(sgrParams(el, mode)); out(psSingle(el.text)); } return; }
+      if (el.kind === 'newline') { if (bg) { setStyle('0'); bg = false; } out('"`n"'); return; }
+      if (el.kind === 'text') { if (el.text) { setStyle(sgrParams(el, mode)); bg = hasBg(el); out(psSingle(el.text)); } return; }
       var p = el.props || {};
+      bg = hasBg(el);
+      if (/^(git|gitDirty|cmd|promptChar)$/.test(el.field)) ctx.native = true;
       if (el.field === 'exit') {
         body.push(I + 'if ($code -eq 0) { ' + v + ' += $e + ' + psSingle('[' + sgrParams(el, mode) + 'm') + (p.hideOk ? '' : '; ' + v + ' += ' + psSingle(p.tpl) + ".Replace('{code}', \"$code\")") + ' }');
         body.push(I + 'else { ' + v + ' += $e + ' + psSingle('[' + failParams(el, mode) + 'm') + '; ' + v + ' += ' + psSingle(p.tpl) + ".Replace('{code}', \"$code\") }");
@@ -429,13 +521,13 @@
       switch (el.field) {
         case 'user': out('[Environment]::UserName'); break;
         case 'host': out('[Environment]::MachineName'); break;
-        case 'fqdn': out('[System.Net.Dns]::GetHostEntry(\'\').HostName'); break;
+        case 'fqdn': out('$(try { [System.Net.Dns]::GetHostEntry(\'\').HostName } catch { [Environment]::MachineName })'); break;
         case 'promptChar': ctx.admin = true; out('$(if ($isAdmin) { \'#\' } else { \'$\' })'); break;
         case 'cwd': out('($PWD.Path -replace ' + PS_HOME + ', \'~\')'); break;
-        case 'cwdBase': out('$(if ($PWD.Path -eq $HOME) { \'~\' } else { Split-Path -Leaf $PWD.Path })'); break;
+        case 'cwdBase': out('$(if ($PWD.Path -eq $HOME) { \'~\' } elseif ($n = Split-Path -Leaf $PWD.Path) { $n } else { $PWD.Path })'); break;
         case 'cwdAbs': out('$PWD.Path'); break;
         case 'cwdTrim': ctx.trim = true; out('(__pg_cwd_trim ' + Math.max(1, p.depth | 0) + ')'); break;
-        case 'time': out('(Get-Date -UFormat ' + psSingle(sanitizeFmt(p.fmt)) + ')'); break;
+        case 'time': out(pwshTime(sanitizeFmt(p.fmt))); break;
         case 'jobs': out('@(Get-Job).Count'); break;
         case 'history': out('$MyInvocation.HistoryId'); break;
         case 'shell': out("'pwsh'"); break;
@@ -467,7 +559,10 @@
           body.push(I + 'if ($v) { ' + v + ' += ' + psSingle(p.pre) + ' + $v + ' + psSingle(p.suf) + ' }');
           break;
         }
-        case 'cmd': out('((' + (p.cmd || '$null') + ') 2>$null | Out-String).Trim()'); break;
+        case 'cmd':
+          // An unknown command throws, and an error inside prompt makes PowerShell fall back to "PS>".
+          out('(@($(try { & { ' + command(p, '$null') + '\n} 2>$null } catch { })) -join \'\')');
+          break;
       }
     });
     if (cur !== '0') body.push(I + v + ' += $e + \'[0m\'');
@@ -501,6 +596,8 @@
     out.push('    $ok = $?');
     out.push('    $code = if ($ok) { 0 } elseif ($global:LASTEXITCODE) { $global:LASTEXITCODE } else { 1 }');
     out.push('    $e = [char]27');
+    // The prompt's own programs (git, id, ...) set $LASTEXITCODE; put the user's value back at the end.
+    if (ctx.native) out.push('    $last = $global:LASTEXITCODE');
     if (ctx.duration) {
       // Duration of the last history entry, shown once (not again after an empty Enter).
       out.push('    $dur = 0');
@@ -517,7 +614,9 @@
       out.push("    $r = ''");
       out = out.concat(rbody);
       out.push('    if ($r) {');
-      out.push("        $w = ([regex]::Replace($r, '\\x1b\\[[0-9;]*m', '')).Length");
+      // .Length counts emoji outside the basic plane as two already; the other wide characters need one more.
+      var wide = wideChars(right).filter(function (c) { return c.length === 1; });
+      out.push("        $w = ([regex]::Replace($r, '\\x1b\\[[0-9;]*m', '')).Length" + (wide.length ? " + [regex]::Matches($r, '[" + wide.join('') + "]').Count" : ''));
       out.push('        $c = 0');
       out.push('        try { $c = $Host.UI.RawUI.WindowSize.Width } catch { }');
       out.push('        if ($c -le 0 -and $env:COLUMNS) { $c = [int]$env:COLUMNS }');
@@ -525,6 +624,7 @@
       out.push('        $o = $o.Insert($o.LastIndexOf("`n") + 1, $e + \'7\' + $e + \'[\' + [math]::Max(1, $c - $w + 1) + \'G\' + $r + $e + \'8\')');
       out.push('    }');
     }
+    if (ctx.native) out.push('    $global:LASTEXITCODE = $last');
     out.push('    return $o');
     out.push('}');
     out.push('# <<< command-prompt-generator (PowerShell) <<<');
